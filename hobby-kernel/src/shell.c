@@ -179,21 +179,18 @@ static uint32_t parse_uint(const char *s, bool *ok)
     return v;
 }
 
-/* Waits for a foreground task to finish; Ctrl+C kills it. */
+/* Waits for a foreground task to finish. Meanwhile it is the console's
+   foreground process, so Ctrl+C kills it (see console_set_foreground). */
 static void wait_for(uint32_t pid)
 {
+    uint32_t previous = console_set_foreground(pid);
     for (;;) {
         struct task *t = task_find(pid);
-        if (!t || t->state == TASK_DEAD)
-            return;
-        char c;
-        if (keyboard_trygetchar(&c) && c == 3) {
-            kputs("^C\n");
-            task_kill(pid);
-            return;
-        }
+        if (!t || t->state == TASK_DEAD || t->state == TASK_ZOMBIE)
+            break;
         task_sleep_ms(20);
     }
+    console_set_foreground(previous);
 }
 
 static void cmd_ls(const char *path)
@@ -251,6 +248,8 @@ static int split_words(char *line, char **words, int max)
     return n;
 }
 
+static void launch(int argc, char **argv, bool background);
+
 static void cmd_run(char *args)
 {
     if (*args == '\0') {
@@ -272,7 +271,12 @@ static void cmd_run(char *args)
         kputs(argc < 0 ? "run: too many arguments\n" : "usage: run NAME [ARGS...] [&]\n");
         return;
     }
+    launch(argc, argv, background);
+}
 
+/* Starts /bin/NAME (or an absolute path) as a user process. */
+static void launch(int argc, char **argv, bool background)
+{
     char path[FS_PATH_MAX];
     const char *name = argv[0];
     if (name[0] == '/') {
@@ -427,6 +431,14 @@ static void execute(char *line)
 void shell_run(void)
 {
     char line[LINE_MAX];
+    if (fs_lookup("/bin/sh")) {
+        /* The user-mode shell is the normal way in; this kernel shell is a
+           debug monitor that takes over when it exits. */
+        kputs("\nStarting /bin/sh (type 'exit' there for the kernel monitor).\n");
+        char *argv[] = {"sh"};
+        launch(1, argv, false);
+        kputs("\nKernel monitor.");
+    }
     kputs("\nType 'help' for a list of commands.\n");
     for (;;) {
         vga_set_color(VGA_LIGHT_GREEN, VGA_BLACK);

@@ -21,11 +21,18 @@ At boot it brings up, in order (each line is printed with `[ OK ]`):
 | 8 | Preemptive multitasking: per-task kernel stacks, context switch by returning a different interrupt frame, round-robin scheduler with 50 ms time slices, sleep, blocking keyboard reads, idle task, kernel threads | `src/task.c`, `src/isr.asm`, `src/sync.h` |
 | 9 | User mode: TSS, ring-3 processes with their own page directory (kernel half shared), `int 0x80` system calls with checked user pointers, faults in ring 3 kill only the process | `src/syscall.c`, `src/gdt.c`, `src/paging.c` |
 | 10 | Filesystem: initial ramdisk (a tar archive loaded as a boot module, mapped read-only), ELF loader with full header validation, programs run from `/bin` with `argc`/`argv`, `open`/`read`/`close`/`readdir` system calls, a small C library so programs can be written in C | `src/fs.c`, `src/elf.c`, `src/syscall.c`, `user/`, `initrd/`, `tools/mkinitrd.py` |
+| 11 | User-mode shell: `/bin/sh` starts at boot; `spawn`/`wait` system calls, parent/child links, zombies kept until the parent collects the exit code, orphans cleaned up, `getchar`, `kill`, `procinfo`; Ctrl+C goes to the foreground program unless a task is reading the keyboard | `user/sh.c`, `src/task.c`, `src/syscall.c`, `src/keyboard.c` |
 
-Then it starts a tiny shell: `help`, `clear`, `echo`, `mem`, `heap`,
-`memtest`, `uptime`, `ls [PATH]`, `cat FILE`, `ps`, `run NAME [ARGS...] [&]`,
-`kill PID`, `spawn ticker`, `crash null`, `crash div`, `reboot`. Ctrl+C
-stops a foreground program.
+Then it starts `/bin/sh`, a shell that runs in user mode: type a program
+name with arguments (`ls /bin`, `cat /etc/motd`, `ps`), end a line with `&`
+to run it in the background, `kill PID` to stop one, Ctrl+C for the one in
+the foreground, `help`, and `exit [CODE]`.
+
+Leaving `sh` drops into the **kernel monitor**, a debug shell built into the
+kernel: `help`, `clear`, `echo`, `mem`, `heap`, `memtest`, `uptime`,
+`ls [PATH]`, `cat FILE`, `ps`, `run NAME [ARGS...] [&]` (`run sh` starts the
+user shell again), `kill PID`, `spawn ticker`, `crash null`, `crash div`,
+`reboot`.
 
 ## User programs and system calls
 
@@ -38,6 +45,9 @@ and the built programs. GRUB loads it with `module2`, QEMU with `-initrd`.
 
 | Program | What it shows |
 |---|---|
+| `sh` | (C) the user-mode shell: `spawn` + `wait`, background jobs, collects finished jobs before each prompt |
+| `ps` | (C) lists processes with `procinfo`, including parent pids and zombies |
+| `kill PID...` | (C) stops user processes; kernel tasks are refused (`EPERM`) |
 | `cat FILE...` | (C) reads files with `open`/`read`; errors such as a missing file are reported |
 | `ls [DIR...]` | (C) lists directories with `readdir` |
 | `echo ARGS...` | (C) prints its arguments: `argc`/`argv` passing |
@@ -51,7 +61,9 @@ System calls use `int 0x80` with the number in EAX and arguments in EBX,
 ECX, EDX, ESI (see `src/syscall.h`, `user/syscalls.inc`, `user/lib/ulib.h`):
 `exit(code)`, `write(buf, len)`, `getpid()`, `sleep(ms)`, `yield()`,
 `open(path)`, `read(fd, buf, len)`, `close(fd)`,
-`readdir(path, index, buf, len)`. Every pointer and path from user space is
+`readdir(path, index, buf, len)`, `spawn(path, argv)`,
+`wait(pid, &status, flags)`, `getchar()`, `kill(pid)`,
+`procinfo(index, &info)`. Every pointer and path from user space is
 checked against the caller's page tables before the kernel touches it.
 
 ## Build and run (Ubuntu / WSL2)
@@ -74,7 +86,8 @@ make smoke      # headless boot test that types into the shell (see below)
 
 `make smoke` (`tools/smoke_test.py`) boots QEMU without a window, waits for
 `BOOT_OK` on the serial port, then types commands as PS/2 key presses via
-the QEMU monitor and checks every answer, over four boots:
+the QEMU monitor and checks every answer, over five boots (the first four
+leave `/bin/sh` with `exit` and drive the kernel monitor):
 
 1. `echo` with Shift, an unknown command, `mem`, `memtest`, `heap`,
    `uptime` (compared with the wall clock), `crash null` (page-fault handler).
@@ -86,6 +99,11 @@ the QEMU monitor and checks every answer, over four boots:
 4. Filesystem: the ramdisk at boot, `ls`/`cat` built in and as C programs,
    `argv` passing, error paths (missing file, directory vs file, unknown
    program, a non-ELF file given to the loader) and a leak check.
+5. User shell: built-ins, programs with arguments, `spawn` errors, `ps`
+   with parent pids, a background job that is a zombie until the shell
+   collects it, `/bin/kill`, Ctrl+C on a foreground program versus at the
+   prompt, the exit code reaching the kernel, and a leak check over a whole
+   shell session.
 
 It saves the VGA screen as `build/screen.png`.
 `make smoke-iso` runs the same test against the GRUB ISO.
@@ -108,7 +126,7 @@ shell prompt.
   it 12 corrupted executables, each of which must be rejected for its own
   reason before anything is mapped), and the Multiboot headers are checked.
 - **Boots in QEMU 9.2** (`qemu-system-i386 -kernel`, Multiboot1 path) and
-  `make smoke` passes all 43 steps.
+  `make smoke` passes all 67 steps.
 - **Not yet tested: the GRUB ISO path** (`make iso`, `make run`,
   `make smoke-iso`), because the build environment had no GRUB or xorriso.
   It differs from the tested path only in the loader and in reading the

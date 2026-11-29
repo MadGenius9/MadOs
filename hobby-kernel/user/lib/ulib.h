@@ -8,8 +8,14 @@
 #include <stdarg.h>
 #include <stddef.h>
 
+#define EPERM 1
 #define ENOENT 2
+#define ESRCH 3
+#define E2BIG 7
+#define ENOEXEC 8
 #define EBADF 9
+#define ECHILD 10
+#define ENOMEM 12
 #define EFAULT 14
 #define ENOTDIR 20
 #define EISDIR 21
@@ -32,9 +38,32 @@ int close(int fd);
    returns the name length, 0 after the last entry. */
 int readdir(const char *path, unsigned index, char *buf, size_t len);
 
+/* Processes. spawn runs a program file with a NULL-terminated argv and
+   returns the child's pid. wait returns the pid of a finished child (pid or
+   -1 for any) and stores its exit code; with WNOHANG it returns 0 if none
+   has finished yet. Killed processes exit with code -1. */
+#define WNOHANG 1
+int spawn(const char *path, char *const argv[]);
+int wait(int pid, int *status, int flags);
+int getchar(void); /* blocks for one key press; Ctrl+C arrives as 3 */
+int kill(int pid);
+
+struct procinfo {
+    unsigned pid;
+    unsigned ppid; /* 0xFFFFFFFF = none */
+    unsigned state; /* index into proc_state_names */
+    unsigned cpu_ticks;
+    unsigned user;
+    char name[16];
+};
+extern const char *const proc_state_names[6];
+/* Fills info for the index-th process; returns 1, or 0 past the end. */
+int procinfo(unsigned index, struct procinfo *info);
+
 /* Strings and memory. */
 size_t strlen(const char *s);
 int strcmp(const char *a, const char *b);
+int atoi(const char *s); /* decimal; stops at the first non-digit */
 void *memset(void *dst, int value, size_t n);
 void *memcpy(void *dst, const void *src, size_t n);
 const char *strerror(int err); /* accepts err or -err */

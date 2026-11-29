@@ -9,6 +9,13 @@
 #define SYS_READ 6
 #define SYS_CLOSE 7
 #define SYS_READDIR 8
+#define SYS_SPAWN 9
+#define SYS_WAIT 10
+#define SYS_GETCHAR 11
+#define SYS_KILL 12
+#define SYS_PROCINFO 13
+
+const char *const proc_state_names[6] = {"ready", "running", "sleeping", "blocked", "dead", "zombie"};
 
 static inline int syscall4(int n, int a, int b, int c, int d)
 {
@@ -64,6 +71,39 @@ int readdir(const char *path, unsigned index, char *buf, size_t len)
     return syscall4(SYS_READDIR, (int)path, (int)index, (int)buf, (int)len);
 }
 
+int spawn(const char *path, char *const argv[])
+{
+    return syscall4(SYS_SPAWN, (int)path, (int)argv, 0, 0);
+}
+
+int wait(int pid, int *status, int flags)
+{
+    return syscall4(SYS_WAIT, pid, (int)status, flags, 0);
+}
+
+int getchar(void)
+{
+    return syscall4(SYS_GETCHAR, 0, 0, 0, 0);
+}
+
+int kill(int pid)
+{
+    return syscall4(SYS_KILL, pid, 0, 0, 0);
+}
+
+int procinfo(unsigned index, struct procinfo *info)
+{
+    return syscall4(SYS_PROCINFO, (int)index, (int)info, 0, 0);
+}
+
+int atoi(const char *s)
+{
+    int v = 0;
+    while (*s >= '0' && *s <= '9')
+        v = v * 10 + (*s++ - '0');
+    return v;
+}
+
 size_t strlen(const char *s)
 {
     size_t n = 0;
@@ -101,6 +141,18 @@ void *memcpy(void *dst, const void *src, size_t n)
 const char *strerror(int err)
 {
     switch (err < 0 ? -err : err) {
+    case EPERM:
+        return "operation not permitted";
+    case ESRCH:
+        return "no such process";
+    case E2BIG:
+        return "argument list too long";
+    case ENOEXEC:
+        return "exec format error";
+    case ECHILD:
+        return "no child processes";
+    case ENOMEM:
+        return "out of memory";
     case ENOENT:
         return "no such file or directory";
     case EBADF:

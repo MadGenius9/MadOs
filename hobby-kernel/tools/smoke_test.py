@@ -153,12 +153,12 @@ class Session:
         self.failures.append(name)
         return False
 
-    def command(self, keys: str) -> str:
+    def command(self, keys: str, prompt: str = r"hobby-kernel> ") -> str:
         """Types a command and returns its output, up to the next prompt."""
         start = len(self.serial())
         assert self.mon is not None
         self.mon.type(keys)
-        if not self.wait_for(r"hobby-kernel> ", start + len(keys)):
+        if not self.wait_for(prompt, start + len(keys)):
             return ""
         return self.serial()[start:]
 
@@ -169,11 +169,16 @@ class Session:
         if not ok:
             self.failures.append(name)
 
-    def boot(self) -> bool:
+    def boot(self, monitor: bool = True) -> bool:
+        """Boots to the user shell; with monitor=True, exits it to the kernel monitor."""
         if not self.step("boot reaches BOOT_OK", None, r"(?m)^BOOT_OK\r?$"):
             return False
         self.mon = Monitor(self.mon_path)
-        return self.step("shell prompt", None, r"hobby-kernel> ", from_start=True)
+        if not self.step("user shell starts at boot", None, r"user shell \(pid \d+\)[\s\S]*sh\$ ", from_start=True):
+            return False
+        if not monitor:
+            return True
+        return self.step("exit to the kernel monitor", "exit\n", r"Kernel monitor\.[\s\S]*hobby-kernel> ")
 
 
 def frames_free(text: str) -> int | None:
@@ -195,7 +200,7 @@ def filesystem_steps(vm: Session) -> None:
     vm.step("C program reads a file with open/read (cat)", "run cat /etc/motd\n",
             r"Welcome to hobby-kernel![\s\S]*run echo hello world\.\r?\n\[process \d+ \(cat\) exited with code 0\]")
     vm.step("C program lists a directory with readdir (ls)", "run ls /bin\n",
-            r"badptr\r?\ncat\r?\ncounter\r?\necho\r?\nhello\r?\nls\r?\npriv\r?\nspin\r?\n"
+            r"badptr\r?\ncat\r?\ncounter\r?\necho\r?\nhello\r?\nkill\r?\nls\r?\npriv\r?\nps\r?\nsh\r?\nspin\r?\n"
             r"\[process \d+ \(ls\) exited with code 0\]")
     vm.step("argc/argv reach main (echo)", "run echo hello from argv\n",
             r"(?m)^hello from argv\r?\n\[process \d+ \(echo\) exited with code 3\]")
@@ -210,6 +215,79 @@ def filesystem_steps(vm: Session) -> None:
     second = frames_free(vm.command("mem\n"))
     vm.check("C program memory is freed after exit (no frame leak)", first is not None and first == second,
              f"frames free {first} -> {second}")
+
+
+def user_shell_steps(vm: Session) -> None:
+    """Phase 11: /bin/sh in ring 3 with spawn, wait, getchar, kill, procinfo."""
+    sh = r"sh\$ "
+    m = re.search(r"user shell \(pid (\d+)\)", vm.serial())
+    sh_pid = m.group(1) if m else "?"
+    vm.step("built-in help", "help\n", r"Built-in commands:[\s\S]*" + sh)
+    vm.step("runs /bin/echo with arguments", "echo hi there\n",
+            r"(?m)^hi there\r?\n\[process \d+ \(echo\) exited with code 2\]\r?\n" + sh)
+    vm.step("runs /bin/ls", "ls /bin\n", r"ps\r?\nsh\r?\nspin\r?\n\[process \d+ \(ls\) exited with code 0\]")
+    vm.step("unknown program", "nosuch\n", r"sh: nosuch: no such file or directory")
+    vm.step("spawn() rejects a non-executable", "/etc/motd\n", r"sh: /etc/motd: exec format error")
+
+    out = vm.command("ps\n", sh)
+    vm.check("ps shows the shell and its child with parent pids",
+             bool(re.search(rf"\s{sh_pid}\s+-\s+\w+\s+user\s+\d+\s+sh", out))
+             and bool(re.search(rf"\s\d+\s+{sh_pid}\s+running\s+user\s+\d+\s+ps", out)), out.strip())
+
+    out = vm.command("counter &\n", sh)
+    cm = re.search(r"\[(\d+)\] counter", out)
+    vm.check("background job starts", cm is not None, out.strip())
+    if cm:
+        cpid = cm.group(1)
+        start = len(vm.serial())
+        vm.check("background job finishes while the shell waits for input",
+                 vm.wait_for(rf"\[process {cpid} \(counter\) exited with code 0\]", start))
+        out = vm.command("ps\n", sh)
+        vm.check("finished job is a zombie until the shell collects it",
+                 bool(re.search(rf"\s{cpid}\s+{sh_pid}\s+zombie\s+user\s+\d+\s+counter", out)), out.strip())
+        vm.check("the shell collects it before the next prompt",
+                 bool(re.search(rf"\[{cpid}\] done \(exit code 0\)\r?\n{sh}", out)), out.strip())
+        out = vm.command("ps\n", sh)
+        vm.check("collected zombie is gone", "counter" not in out and "zombie" not in out, out.strip())
+
+    out = vm.command("spin &\n", sh)
+    sm = re.search(r"\[(\d+)\] spin", out)
+    vm.check("background spin starts", sm is not None, out.strip())
+    if sm:
+        spid = sm.group(1)
+        vm.step("/bin/kill stops it; the shell collects exit code -1", f"kill {spid}\n",
+                rf"\[process {spid} \(spin\) killed\][\s\S]*\[{spid}\] done \(exit code -1\)\r?\n{sh}")
+    vm.step("kill refuses kernel tasks", "kill 1\n", r"kill: 1: operation not permitted")
+
+    start = len(vm.serial())
+    assert vm.mon is not None
+    vm.mon.type("spin\n")
+    time.sleep(0.7)
+    vm.mon.command("sendkey ctrl-c")
+    vm.check("Ctrl+C stops the foreground program; the shell survives",
+             vm.wait_for(r"\^C\r?\n\[process \d+ \(spin\) killed\]\r?\n" + sh, start))
+    start = len(vm.serial())
+    vm.mon.command("sendkey ctrl-c")
+    vm.check("Ctrl+C at the prompt only cancels the line",
+             vm.wait_for(r"\^C\r?\n" + sh, start) and "killed" not in vm.serial()[start:])
+    vm.step("exit code reaches the kernel", "exit 7\n",
+            rf"\[process {sh_pid} \(sh\) exited with code 7\][\s\S]*Kernel monitor\.[\s\S]*hobby-kernel> ")
+
+    frames_before = frames_free(vm.command("mem\n"))
+    heap_before = heap_used(vm.command("heap\n"))
+    vm.command("run sh\n", sh)
+    vm.command("echo again\n", sh)
+    out = vm.command("spin &\n", sh)
+    sm = re.search(r"\[(\d+)\] spin", out)
+    if sm:
+        vm.command(f"kill {sm.group(1)}\n", sh)
+    vm.command("exit\n")
+    time.sleep(0.3)
+    frames_after = frames_free(vm.command("mem\n"))
+    heap_after = heap_used(vm.command("heap\n"))
+    vm.check("a whole shell session leaks nothing",
+             frames_before is not None and frames_before == frames_after and heap_before == heap_after,
+             f"frames {frames_before} -> {frames_after}, heap {heap_before} -> {heap_after} bytes")
 
 
 def process_steps(vm: Session) -> None:
@@ -325,6 +403,10 @@ def main() -> int:
     with Session(args, "filesystem session", failures) as vm:
         if vm.boot():
             filesystem_steps(vm)
+
+    with Session(args, "user shell session", failures) as vm:
+        if vm.boot(monitor=False):
+            user_shell_steps(vm)
 
     print("smoke test:", "FAILED " + ", ".join(failures) if failures else "all steps passed")
     return 1 if failures else 0

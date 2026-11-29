@@ -30,8 +30,12 @@ enum task_state {
     TASK_RUNNING,
     TASK_SLEEPING,
     TASK_BLOCKED,
-    TASK_DEAD,
+    TASK_DEAD,   /* exited or killed; resources not freed yet */
+    TASK_ZOMBIE, /* resources freed; exit code kept until the parent waits */
 };
+
+#define WAIT_NONE (-2)
+#define WAIT_ANY (-1)
 
 struct task {
     uint32_t pid;
@@ -45,6 +49,9 @@ struct task {
     uint32_t wake_tick;  /* for TASK_SLEEPING */
     uint32_t cpu_ticks;  /* timer ticks spent running */
     int exit_code;
+    struct task *parent;  /* process that spawned it and may wait (NULL = nobody) */
+    int32_t wait_target;  /* while blocked in task_wait: pid, WAIT_ANY or WAIT_NONE */
+    bool waited;          /* exit code collected by the parent */
     void (*entry)(void *);
     void *arg;
     struct open_file files[TASK_MAX_FILES]; /* user processes' file descriptors */
@@ -79,13 +86,25 @@ __attribute__((noreturn)) void task_exit(int code);
 /* Kills the current task (a user process that faulted) with a message. */
 __attribute__((noreturn, format(printf, 1, 2))) void task_kill_current(const char *fmt, ...);
 
-/* Kills another task. Fails for the boot task, the idle task and itself. */
+/* Kills a task. Fails for the boot task, the idle task, dead tasks, and the
+   calling kernel task itself. A user process may be the current task when
+   this runs in an interrupt (Ctrl+C, a kill system call): it is switched
+   away from on the way out of the interrupt and never resumed. */
 bool task_kill(uint32_t pid);
+
+/* Waits for a child of the current task (pid, or WAIT_ANY) to finish and
+   collects its exit code. Returns the child's pid, 0 if `nohang` and no
+   child has finished yet, or -1 if there is no such child. */
+int32_t task_wait(int32_t pid, bool nohang, int *exit_code);
 
 /* Calls fn for every task (interrupts disabled meanwhile). */
 void task_for_each(void (*fn)(const struct task *t, void *ctx), void *ctx);
 
 const char *task_state_name(enum task_state state);
+
+/* The index-th task that has not just died (zombies included), or NULL.
+   Call with interrupts disabled. */
+const struct task *task_at(size_t index);
 
 /* Hooks used by the timer and the interrupt dispatcher. */
 void task_tick(void);

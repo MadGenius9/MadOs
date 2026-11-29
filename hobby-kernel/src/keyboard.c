@@ -5,6 +5,7 @@
 
 #include "idt.h"
 #include "io.h"
+#include "kprintf.h"
 #include "pic.h"
 #include "sync.h"
 #include "task.h"
@@ -45,6 +46,28 @@ static bool shift_left, shift_right, ctrl, alt, caps_lock, extended;
 static volatile char buffer[256];
 static volatile uint8_t head, tail;
 static struct task *waiter; /* task blocked in keyboard_getchar */
+static uint32_t foreground = CONSOLE_NO_FOREGROUND;
+
+uint32_t console_set_foreground(uint32_t pid)
+{
+    uint32_t irq = irq_save();
+    uint32_t previous = foreground;
+    foreground = pid;
+    irq_restore(irq);
+    return previous;
+}
+
+/* Ctrl+C: kill the foreground process if nobody is reading the keyboard. */
+static bool interrupt_foreground(void)
+{
+    if (waiter || foreground == CONSOLE_NO_FOREGROUND)
+        return false;
+    struct task *t = task_find(foreground);
+    if (!t || !t->user)
+        return false;
+    kputs("^C\n");
+    return task_kill(foreground);
+}
 
 static void enqueue(char c)
 {
@@ -129,6 +152,8 @@ static void on_keyboard_irq(struct regs *r)
         return;
     }
     char c = translate(code);
+    if (c == 3 && interrupt_foreground())
+        return;
     if (c)
         enqueue(c);
 }

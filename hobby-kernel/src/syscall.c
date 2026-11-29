@@ -3,7 +3,9 @@
 #include <stdint.h>
 
 #include "fs.h"
+#include "heap.h"
 #include "idt.h"
+#include "keyboard.h"
 #include "kprintf.h"
 #include "kstring.h"
 #include "paging.h"
@@ -124,6 +126,110 @@ static uint32_t sys_readdir(uint32_t upath, uint32_t index, uint32_t buf, uint32
     return (uint32_t)nlen;
 }
 
+/* spawn(path, argv): argv is a user array of user string pointers ending in
+   NULL (or NULL for no arguments: argv[0] becomes the file name). */
+static uint32_t sys_spawn(uint32_t upath, uint32_t uargv)
+{
+    char path[FS_PATH_MAX];
+    int len = copy_user_string(upath, path, sizeof(path));
+    if (len < 0)
+        return (uint32_t)len;
+    const struct fs_node *node = fs_lookup(path);
+    if (!node)
+        return ERR(ENOENT);
+    if (node->is_dir)
+        return ERR(EISDIR);
+
+    char *strings = kmalloc(TASK_MAX_ARG_BYTES);
+    if (!strings)
+        return ERR(ENOMEM);
+    const char *argv[TASK_MAX_ARGS];
+    int argc = 0;
+    size_t used = 0;
+    uint32_t result = 0;
+    for (; uargv; argc++) {
+        uint32_t slot = uargv + (uint32_t)argc * 4;
+        if (!paging_user_range_ok(slot, 4)) {
+            result = ERR(EFAULT);
+            break;
+        }
+        uint32_t uarg = *(const uint32_t *)(uintptr_t)slot;
+        if (!uarg)
+            break;
+        if (argc == TASK_MAX_ARGS) {
+            result = ERR(E2BIG);
+            break;
+        }
+        int n = copy_user_string(uarg, strings + used, TASK_MAX_ARG_BYTES - used);
+        if (n < 0) {
+            result = n == -ENAMETOOLONG ? ERR(E2BIG) : (uint32_t)n;
+            break;
+        }
+        argv[argc] = strings + used;
+        used += (size_t)n + 1;
+    }
+    if (!result) {
+        if (argc == 0)
+            argv[argc++] = fs_basename(node);
+        const char *error = NULL;
+        struct task *t = task_create_user(fs_basename(node), node->data, node->size, argc, argv, &error);
+        if (t) {
+            t->parent = task_current(); /* interrupts are off: it cannot have run yet */
+            result = t->pid;
+        } else {
+            result = strcmp(error, "out of memory") == 0 ? ERR(ENOMEM) : ERR(ENOEXEC);
+        }
+    }
+    kfree(strings);
+    return result;
+}
+
+static uint32_t sys_wait(uint32_t pid, uint32_t ustatus, uint32_t flags)
+{
+    if (ustatus && !paging_user_range_ok(ustatus, sizeof(int)))
+        return ERR(EFAULT);
+    bool nohang = flags & WNOHANG;
+    /* While a shell waits for one program, that program owns Ctrl+C. */
+    bool foreground = !nohang && (int32_t)pid != WAIT_ANY;
+    uint32_t previous = foreground ? console_set_foreground(pid) : 0;
+    int code = 0;
+    int32_t r = task_wait((int32_t)pid, nohang, &code);
+    if (foreground)
+        console_set_foreground(previous);
+    if (r < 0)
+        return ERR(ECHILD);
+    if (r > 0 && ustatus)
+        *(int *)(uintptr_t)ustatus = code;
+    return (uint32_t)r;
+}
+
+static uint32_t sys_kill(uint32_t pid)
+{
+    struct task *t = task_find(pid);
+    if (!t || t->state == TASK_DEAD || t->state == TASK_ZOMBIE)
+        return ERR(ESRCH);
+    if (!t->user)
+        return ERR(EPERM);
+    return task_kill(pid) ? 0 : ERR(ESRCH);
+}
+
+static uint32_t sys_procinfo(uint32_t index, uint32_t ubuf)
+{
+    if (!paging_user_range_ok(ubuf, sizeof(struct procinfo)))
+        return ERR(EFAULT);
+    const struct task *t = task_at(index);
+    if (!t)
+        return 0;
+    struct procinfo *info = (struct procinfo *)(uintptr_t)ubuf;
+    info->pid = t->pid;
+    info->ppid = t->parent ? t->parent->pid : 0xFFFFFFFFu;
+    info->state = (uint32_t)t->state;
+    info->cpu_ticks = t->cpu_ticks;
+    info->user = t->user;
+    memcpy(info->name, t->name, sizeof(info->name));
+    return 1;
+}
+
 static void syscall_handler(struct regs *r)
 {
     switch (r->eax) {
@@ -154,6 +260,21 @@ static void syscall_handler(struct regs *r)
         break;
     case SYS_READDIR:
         r->eax = sys_readdir(r->ebx, r->ecx, r->edx, r->esi);
+        break;
+    case SYS_SPAWN:
+        r->eax = sys_spawn(r->ebx, r->ecx);
+        break;
+    case SYS_WAIT:
+        r->eax = sys_wait(r->ebx, r->ecx, r->edx);
+        break;
+    case SYS_GETCHAR:
+        r->eax = (uint8_t)keyboard_getchar();
+        break;
+    case SYS_KILL:
+        r->eax = sys_kill(r->ebx);
+        break;
+    case SYS_PROCINFO:
+        r->eax = sys_procinfo(r->ebx, r->ecx);
         break;
     default:
         r->eax = (uint32_t)-ENOSYS;

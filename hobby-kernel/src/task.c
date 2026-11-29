@@ -56,6 +56,7 @@ static struct task *alloc_task(const char *name)
     t->kstack_top = (uint32_t)(uintptr_t)t->kstack + KERNEL_STACK_SIZE;
     set_name(t, name);
     t->state = TASK_READY;
+    t->wait_target = WAIT_NONE;
     return t;
 }
 
@@ -100,6 +101,7 @@ void tasking_init(const char *name)
         panic("out of memory creating the boot task");
     set_name(boot, name);
     boot->state = TASK_RUNNING;
+    boot->wait_target = WAIT_NONE;
     boot->page_dir = paging_kernel_directory();
     add_task(boot);
     current = boot;
@@ -265,6 +267,70 @@ static void mark_dead(struct task *t, int code)
 {
     t->state = TASK_DEAD;
     t->exit_code = code;
+    /* Its children become orphans: nobody will wait for them. */
+    for (struct task *c = task_list; c; c = c->next) {
+        if (c->parent == t)
+            c->parent = NULL;
+    }
+    struct task *p = t->parent;
+    if (p && p->state == TASK_BLOCKED && (p->wait_target == WAIT_ANY || p->wait_target == (int32_t)t->pid))
+        task_wake(p);
+}
+
+static bool finished(const struct task *t)
+{
+    return t->state == TASK_DEAD || t->state == TASK_ZOMBIE;
+}
+
+static void unlink_task(struct task *t)
+{
+    struct task **p = &task_list;
+    while (*p && *p != t)
+        p = &(*p)->next;
+    if (*p)
+        *p = t->next;
+}
+
+int32_t task_wait(int32_t pid, bool nohang, int *exit_code)
+{
+    uint32_t irq = irq_save();
+    int32_t result;
+    for (;;) {
+        bool have_child = false;
+        struct task *done = NULL;
+        for (struct task *c = task_list; c; c = c->next) {
+            if (c->parent != current || c->waited || (pid != WAIT_ANY && c->pid != (uint32_t)pid))
+                continue;
+            have_child = true;
+            if (finished(c)) {
+                done = c;
+                break;
+            }
+        }
+        if (done) {
+            result = (int32_t)done->pid;
+            *exit_code = done->exit_code;
+            done->waited = true;
+            if (done->state == TASK_ZOMBIE) { /* already reaped: drop the record */
+                unlink_task(done);
+                kfree(done);
+            } /* else the reaper frees it completely */
+            break;
+        }
+        if (!have_child) {
+            result = -1;
+            break;
+        }
+        if (nohang) {
+            result = 0;
+            break;
+        }
+        current->wait_target = pid;
+        task_block();
+        current->wait_target = WAIT_NONE;
+    }
+    irq_restore(irq);
+    return result;
 }
 
 void task_exit(int code)
@@ -295,10 +361,12 @@ bool task_kill(uint32_t pid)
 {
     uint32_t irq = irq_save();
     struct task *t = task_find(pid);
-    bool ok = t && t != current && t != idle_task && t != task_list && t->state != TASK_DEAD;
+    bool ok = t && (t != current || t->user) && t != idle_task && t != task_list && !finished(t);
     if (ok) {
         mark_dead(t, -1);
         kprintf("[process %u (%s) killed]\n", (unsigned)t->pid, t->name);
+        if (t == current)
+            resched = true;
     }
     irq_restore(irq);
     return ok;
@@ -314,6 +382,15 @@ void task_for_each(void (*fn)(const struct task *t, void *ctx), void *ctx)
     irq_restore(irq);
 }
 
+const struct task *task_at(size_t index)
+{
+    for (struct task *t = task_list; t; t = t->next) {
+        if (t->state != TASK_DEAD && index-- == 0)
+            return t;
+    }
+    return NULL;
+}
+
 const char *task_state_name(enum task_state state)
 {
     switch (state) {
@@ -327,6 +404,8 @@ const char *task_state_name(enum task_state state)
         return "blocked";
     case TASK_DEAD:
         return "dead";
+    case TASK_ZOMBIE:
+        return "zombie";
     }
     return "?";
 }
@@ -353,17 +432,24 @@ bool task_need_resched(void)
     return resched;
 }
 
-/* Frees tasks that died, except the one whose stack we are still on. */
+/* Frees the memory of tasks that died (except the one whose stack we are
+   still on). A task whose parent has not collected its exit code yet stays
+   in the list as a zombie: just this small record, without a kernel stack
+   or address space. */
 static void reap(void)
 {
     struct task **p = &task_list;
     while (*p) {
         struct task *t = *p;
         if (t->state == TASK_DEAD && t != current) {
-            *p = t->next;
             if (t->user)
                 paging_destroy_address_space(t->page_dir);
             kfree(t->kstack);
+            t->kstack = NULL;
+            t->state = TASK_ZOMBIE;
+        }
+        if (t->state == TASK_ZOMBIE && (!t->parent || t->waited)) {
+            *p = t->next;
             kfree(t);
         } else {
             p = &t->next;
