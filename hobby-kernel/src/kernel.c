@@ -4,7 +4,9 @@
 #include <stdbool.h>
 #include <stdint.h>
 
+#include "ata.h"
 #include "fs.h"
+#include "hkfs.h"
 #include "gdt.h"
 #include "heap.h"
 #include "idt.h"
@@ -152,6 +154,23 @@ __attribute__((noreturn)) void kernel_main(uint32_t magic, uint32_t mbi_phys)
         }
     } else {
         kputs("[ -- ] No initial ramdisk: no programs to run\n");
+    }
+
+    /* Phase 12: the disk, with an hkfs filesystem mounted at /disk. */
+    struct blockdev *disk = ata_init();
+    if (!disk) {
+        kputs("[ -- ] No ATA disk: /disk unavailable\n");
+    } else {
+        int err = hkfs_mount(disk);
+        ok("");
+        kprintf("ATA disk \"%s\", %u KiB", ata_model(), (unsigned)(disk->sectors / 2));
+        if (err) {
+            kprintf(", not an hkfs filesystem (format it with tools/hkfs.py mkfs)\n");
+        } else {
+            uint32_t total, free;
+            hkfs_statfs(&total, &free);
+            kprintf(", hkfs mounted at /disk (%u of %u KiB free)\n", (unsigned)(free / 2), (unsigned)(total / 2));
+        }
     }
 
     /* Phase 8-9: tasks and user mode. This code becomes task 0, the shell. */

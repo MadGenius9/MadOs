@@ -14,6 +14,9 @@
 #define SYS_GETCHAR 11
 #define SYS_KILL 12
 #define SYS_PROCINFO 13
+#define SYS_WRITEFD 14
+#define SYS_MKDIR 15
+#define SYS_UNLINK 16
 
 const char *const proc_state_names[6] = {"ready", "running", "sleeping", "blocked", "dead", "zombie"};
 
@@ -51,9 +54,24 @@ int yield(void)
     return syscall4(SYS_YIELD, 0, 0, 0, 0);
 }
 
-int open(const char *path)
+int open(const char *path, int flags)
 {
-    return syscall4(SYS_OPEN, (int)path, 0, 0, 0);
+    return syscall4(SYS_OPEN, (int)path, flags, 0, 0);
+}
+
+int writefd(int fd, const void *buf, size_t len)
+{
+    return syscall4(SYS_WRITEFD, fd, (int)buf, (int)len, 0);
+}
+
+int mkdir(const char *path)
+{
+    return syscall4(SYS_MKDIR, (int)path, 0, 0, 0);
+}
+
+int unlink(const char *path)
+{
+    return syscall4(SYS_UNLINK, (int)path, 0, 0, 0);
 }
 
 int read(int fd, void *buf, size_t len)
@@ -73,7 +91,12 @@ int readdir(const char *path, unsigned index, char *buf, size_t len)
 
 int spawn(const char *path, char *const argv[])
 {
-    return syscall4(SYS_SPAWN, (int)path, (int)argv, 0, 0);
+    return syscall4(SYS_SPAWN, (int)path, (int)argv, -1, 0);
+}
+
+int spawn_redirect(const char *path, char *const argv[], int fd)
+{
+    return syscall4(SYS_SPAWN, (int)path, (int)argv, fd, 0);
 }
 
 int wait(int pid, int *status, int flags)
@@ -143,6 +166,20 @@ const char *strerror(int err)
     switch (err < 0 ? -err : err) {
     case EPERM:
         return "operation not permitted";
+    case EIO:
+        return "input/output error";
+    case EBUSY:
+        return "device or resource busy";
+    case EEXIST:
+        return "file exists";
+    case EFBIG:
+        return "file too large";
+    case ENOSPC:
+        return "no space left on device";
+    case EROFS:
+        return "read-only file system";
+    case ENOTEMPTY:
+        return "directory not empty";
     case ESRCH:
         return "no such process";
     case E2BIG:

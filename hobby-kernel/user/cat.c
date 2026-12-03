@@ -9,7 +9,7 @@ int main(int argc, char **argv)
     }
     int status = 0;
     for (int i = 1; i < argc; i++) {
-        int fd = open(argv[i]);
+        int fd = open(argv[i], O_RDONLY);
         if (fd < 0) {
             printf("cat: %s: %s\n", argv[i], strerror(fd));
             status = 1;

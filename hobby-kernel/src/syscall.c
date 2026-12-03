@@ -2,6 +2,7 @@
 
 #include <stdint.h>
 
+#include "exec.h"
 #include "fs.h"
 #include "heap.h"
 #include "idt.h"
@@ -11,6 +12,7 @@
 #include "paging.h"
 #include "pmm.h"
 #include "task.h"
+#include "vfs.h"
 
 static uint32_t sys_write(uint32_t buf, uint32_t len)
 {
@@ -21,6 +23,9 @@ static uint32_t sys_write(uint32_t buf, uint32_t len)
        (and print) kernel memory. */
     if (!paging_user_range_ok(buf, len))
         return (uint32_t)-EFAULT;
+    struct task *t = task_current();
+    if (t->stdout_redirected)
+        return (uint32_t)vfs_write(&t->stdout_file, (const void *)(uintptr_t)buf, len);
     const char *p = (const char *)(uintptr_t)buf;
     for (uint32_t i = 0; i < len; i++)
         kputc(p[i]);
@@ -44,30 +49,28 @@ static int copy_user_string(uint32_t uaddr, char *out, size_t max)
     return -ENAMETOOLONG;
 }
 
-static struct open_file *get_file(uint32_t fd)
+static struct vfs_file *get_file(uint32_t fd)
 {
     struct task *t = task_current();
-    if (fd >= TASK_MAX_FILES || !t->files[fd].node)
+    if (fd >= TASK_MAX_FILES || t->files[fd].kind == VFS_CLOSED)
         return NULL;
     return &t->files[fd];
 }
 
-static uint32_t sys_open(uint32_t upath)
+static uint32_t sys_open(uint32_t upath, uint32_t flags)
 {
     char path[FS_PATH_MAX];
     int len = copy_user_string(upath, path, sizeof(path));
     if (len < 0)
         return (uint32_t)len;
-    const struct fs_node *node = fs_lookup(path);
-    if (!node)
-        return ERR(ENOENT);
-    if (node->is_dir)
-        return ERR(EISDIR);
     struct task *t = task_current();
     for (uint32_t fd = 0; fd < TASK_MAX_FILES; fd++) {
-        if (!t->files[fd].node) {
-            t->files[fd].node = node;
-            t->files[fd].offset = 0;
+        if (t->files[fd].kind == VFS_CLOSED) {
+            int err = vfs_open(path, flags, &t->files[fd]);
+            if (err) {
+                t->files[fd].kind = VFS_CLOSED;
+                return (uint32_t)err;
+            }
             return fd;
         }
     }
@@ -76,25 +79,40 @@ static uint32_t sys_open(uint32_t upath)
 
 static uint32_t sys_read(uint32_t fd, uint32_t buf, uint32_t len)
 {
-    struct open_file *f = get_file(fd);
+    struct vfs_file *f = get_file(fd);
     if (!f)
         return ERR(EBADF);
     if (!paging_user_range_ok(buf, len))
         return ERR(EFAULT);
-    uint32_t left = f->node->size - f->offset;
-    uint32_t n = len < left ? len : left;
-    memcpy((void *)(uintptr_t)buf, f->node->data + f->offset, n);
-    f->offset += n;
-    return n;
+    return (uint32_t)vfs_read(f, (void *)(uintptr_t)buf, len);
+}
+
+static uint32_t sys_writefd(uint32_t fd, uint32_t buf, uint32_t len)
+{
+    struct vfs_file *f = get_file(fd);
+    if (!f)
+        return ERR(EBADF);
+    if (!paging_user_range_ok(buf, len))
+        return ERR(EFAULT);
+    return (uint32_t)vfs_write(f, (const void *)(uintptr_t)buf, len);
 }
 
 static uint32_t sys_close(uint32_t fd)
 {
-    struct open_file *f = get_file(fd);
+    struct vfs_file *f = get_file(fd);
     if (!f)
         return ERR(EBADF);
-    f->node = NULL;
+    f->kind = VFS_CLOSED;
     return 0;
+}
+
+static uint32_t path_call(uint32_t upath, int (*fn)(const char *))
+{
+    char path[FS_PATH_MAX];
+    int len = copy_user_string(upath, path, sizeof(path));
+    if (len < 0)
+        return (uint32_t)len;
+    return (uint32_t)fn(path);
 }
 
 static uint32_t sys_readdir(uint32_t upath, uint32_t index, uint32_t buf, uint32_t len)
@@ -103,42 +121,36 @@ static uint32_t sys_readdir(uint32_t upath, uint32_t index, uint32_t buf, uint32
     int plen = copy_user_string(upath, path, sizeof(path));
     if (plen < 0)
         return (uint32_t)plen;
-    const struct fs_node *dir = fs_lookup(path);
-    if (!dir)
-        return ERR(ENOENT);
-    if (!dir->is_dir)
-        return ERR(ENOTDIR);
-    const struct fs_node *child = fs_child(dir, index);
-    if (!child)
-        return 0;
-    const char *name = fs_basename(child);
+    char name[FS_PATH_MAX];
+    bool is_dir;
+    int r = vfs_readdir(path, index, name, sizeof(name) - 1, &is_dir);
+    if (r <= 0)
+        return (uint32_t)r;
     size_t nlen = strlen(name);
-    size_t need = nlen + (child->is_dir ? 1 : 0) + 1;
-    if (len < need)
+    if (is_dir)
+        name[nlen++] = '/';
+    name[nlen] = '\0';
+    if (len < nlen + 1)
         return ERR(ERANGE);
-    if (!paging_user_range_ok(buf, need))
+    if (!paging_user_range_ok(buf, nlen + 1))
         return ERR(EFAULT);
-    char *out = (char *)(uintptr_t)buf;
-    memcpy(out, name, nlen);
-    if (child->is_dir)
-        out[nlen++] = '/';
-    out[nlen] = '\0';
+    memcpy((void *)(uintptr_t)buf, name, nlen + 1);
     return (uint32_t)nlen;
 }
 
-/* spawn(path, argv): argv is a user array of user string pointers ending in
-   NULL (or NULL for no arguments: argv[0] becomes the file name). */
-static uint32_t sys_spawn(uint32_t upath, uint32_t uargv)
+/* spawn(path, argv, stdout_fd): argv is a user array of user string
+   pointers ending in NULL (or NULL for no arguments: argv[0] becomes the
+   file name). stdout_fd is one of the caller's open files that receives the
+   child's write() output, or -1 to share the caller's own stdout. */
+static uint32_t sys_spawn(uint32_t upath, uint32_t uargv, uint32_t stdout_fd)
 {
     char path[FS_PATH_MAX];
     int len = copy_user_string(upath, path, sizeof(path));
     if (len < 0)
         return (uint32_t)len;
-    const struct fs_node *node = fs_lookup(path);
-    if (!node)
-        return ERR(ENOENT);
-    if (node->is_dir)
-        return ERR(EISDIR);
+    struct vfs_file *out = NULL;
+    if (stdout_fd != 0xFFFFFFFFu && !(out = get_file(stdout_fd)))
+        return ERR(EBADF);
 
     char *strings = kmalloc(TASK_MAX_ARG_BYTES);
     if (!strings)
@@ -169,15 +181,21 @@ static uint32_t sys_spawn(uint32_t upath, uint32_t uargv)
         used += (size_t)n + 1;
     }
     if (!result) {
-        if (argc == 0)
-            argv[argc++] = fs_basename(node);
-        const char *error = NULL;
-        struct task *t = task_create_user(fs_basename(node), node->data, node->size, argc, argv, &error);
+        int err = 0;
+        struct task *parent = task_current();
+        struct task *t = exec_spawn(path, argc, argv, &err);
         if (t) {
-            t->parent = task_current(); /* interrupts are off: it cannot have run yet */
+            t->parent = parent; /* interrupts are off: it cannot have run yet */
+            if (out) {
+                t->stdout_file = *out;
+                t->stdout_redirected = true;
+            } else if (parent->stdout_redirected) {
+                t->stdout_file = parent->stdout_file;
+                t->stdout_redirected = true;
+            }
             result = t->pid;
         } else {
-            result = strcmp(error, "out of memory") == 0 ? ERR(ENOMEM) : ERR(ENOEXEC);
+            result = (uint32_t)err;
         }
     }
     kfree(strings);
@@ -250,7 +268,7 @@ static void syscall_handler(struct regs *r)
         r->eax = 0;
         break;
     case SYS_OPEN:
-        r->eax = sys_open(r->ebx);
+        r->eax = sys_open(r->ebx, r->ecx);
         break;
     case SYS_READ:
         r->eax = sys_read(r->ebx, r->ecx, r->edx);
@@ -262,7 +280,7 @@ static void syscall_handler(struct regs *r)
         r->eax = sys_readdir(r->ebx, r->ecx, r->edx, r->esi);
         break;
     case SYS_SPAWN:
-        r->eax = sys_spawn(r->ebx, r->ecx);
+        r->eax = sys_spawn(r->ebx, r->ecx, r->edx);
         break;
     case SYS_WAIT:
         r->eax = sys_wait(r->ebx, r->ecx, r->edx);
@@ -275,6 +293,15 @@ static void syscall_handler(struct regs *r)
         break;
     case SYS_PROCINFO:
         r->eax = sys_procinfo(r->ebx, r->ecx);
+        break;
+    case SYS_WRITEFD:
+        r->eax = sys_writefd(r->ebx, r->ecx, r->edx);
+        break;
+    case SYS_MKDIR:
+        r->eax = path_call(r->ebx, vfs_mkdir);
+        break;
+    case SYS_UNLINK:
+        r->eax = path_call(r->ebx, vfs_unlink);
         break;
     default:
         r->eax = (uint32_t)-ENOSYS;

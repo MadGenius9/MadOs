@@ -23,7 +23,7 @@ import time
 import zlib
 from pathlib import Path
 
-KEY_NAMES = {" ": "spc", "\n": "ret", "-": "minus", ".": "dot", "/": "slash", "&": "shift-7"}
+KEY_NAMES = {" ": "spc", "\n": "ret", "-": "minus", ".": "dot", "/": "slash", "&": "shift-7", ">": "shift-dot"}
 
 
 def key_for(ch: str) -> str:
@@ -90,8 +90,9 @@ def ppm_to_png(ppm: bytes, out: Path) -> None:
 class Session:
     """One QEMU boot with a serial log, a monitor socket and step checks."""
 
-    def __init__(self, args: argparse.Namespace, label: str, failures: list[str]) -> None:
+    def __init__(self, args: argparse.Namespace, label: str, failures: list[str], disk: Path | None = None) -> None:
         self.args = args
+        self.disk = disk
         self.label = label
         self.failures = failures
         self.work = Path(tempfile.mkdtemp(prefix="kernel-smoke-"))
@@ -106,6 +107,8 @@ class Session:
                 boot += ["-initrd", self.args.initrd]
         else:
             boot = ["-cdrom", self.args.iso]
+        if self.disk:
+            boot += ["-drive", f"file={self.disk},format=raw,if=ide,index=0"]
         cmd = [self.args.qemu, *boot, "-m", "128M", "-display", "none", "-no-reboot",
                "-serial", f"file:{self.log_path}", "-monitor", f"unix:{self.mon_path},server,nowait"]
         print(f"== {self.label}\n+", " ".join(cmd))
@@ -200,7 +203,8 @@ def filesystem_steps(vm: Session) -> None:
     vm.step("C program reads a file with open/read (cat)", "run cat /etc/motd\n",
             r"Welcome to hobby-kernel![\s\S]*run echo hello world\.\r?\n\[process \d+ \(cat\) exited with code 0\]")
     vm.step("C program lists a directory with readdir (ls)", "run ls /bin\n",
-            r"badptr\r?\ncat\r?\ncounter\r?\necho\r?\nhello\r?\nkill\r?\nls\r?\npriv\r?\nps\r?\nsh\r?\nspin\r?\n"
+            r"badptr\r?\ncat\r?\ncounter\r?\ncp\r?\necho\r?\nhello\r?\nkill\r?\nls\r?\nmkdir\r?\npriv\r?\nps\r?\n"
+            r"rm\r?\nsh\r?\nspin\r?\n"
             r"\[process \d+ \(ls\) exited with code 0\]")
     vm.step("argc/argv reach main (echo)", "run echo hello from argv\n",
             r"(?m)^hello from argv\r?\n\[process \d+ \(echo\) exited with code 3\]")
@@ -209,7 +213,7 @@ def filesystem_steps(vm: Session) -> None:
     vm.step("open() of a directory fails", "run cat /bin\n", r"cat: /bin: is a directory")
     vm.step("readdir() of a file fails", "run ls /etc/motd\n", r"ls: /etc/motd: not a directory")
     vm.step("unknown program", "run nosuch\n", r"run: /bin/nosuch: no such program")
-    vm.step("ELF loader rejects a non-executable", "run /etc/motd\n", r"run: /etc/motd: not an ELF file")
+    vm.step("ELF loader rejects a non-executable", "run /etc/motd\n", r"run: /etc/motd: exec format error")
     first = frames_free(vm.command("mem\n"))
     vm.command("run cat /etc/motd\n")
     second = frames_free(vm.command("mem\n"))
@@ -225,7 +229,7 @@ def user_shell_steps(vm: Session) -> None:
     vm.step("built-in help", "help\n", r"Built-in commands:[\s\S]*" + sh)
     vm.step("runs /bin/echo with arguments", "echo hi there\n",
             r"(?m)^hi there\r?\n\[process \d+ \(echo\) exited with code 2\]\r?\n" + sh)
-    vm.step("runs /bin/ls", "ls /bin\n", r"ps\r?\nsh\r?\nspin\r?\n\[process \d+ \(ls\) exited with code 0\]")
+    vm.step("runs /bin/ls", "ls /bin\n", r"ps\r?\nrm\r?\nsh\r?\nspin\r?\n\[process \d+ \(ls\) exited with code 0\]")
     vm.step("unknown program", "nosuch\n", r"sh: nosuch: no such file or directory")
     vm.step("spawn() rejects a non-executable", "/etc/motd\n", r"sh: /etc/motd: exec format error")
 
@@ -288,6 +292,67 @@ def user_shell_steps(vm: Session) -> None:
     vm.check("a whole shell session leaks nothing",
              frames_before is not None and frames_before == frames_after and heap_before == heap_after,
              f"frames {frames_before} -> {frames_after}, heap {heap_before} -> {heap_after} bytes")
+
+
+def disk_steps(vm: Session) -> None:
+    """Phase 12: ATA disk, hkfs at /disk, file writes, redirection."""
+    sh = r"sh\$ "
+    ok = r"exited with code 0\]\r?\n" + sh
+    vm.step("disk detected and mounted at boot", None,
+            r'ATA disk "[^"]*", 4096 KiB, hkfs mounted at /disk \(\d+ of \d+ KiB free\)', from_start=True)
+    vm.step("/ lists the mount point", "ls /\n", r"bin/\r?\netc/\r?\ndisk/\r?\n\[process")
+    vm.step("mkdir on the disk", "mkdir /disk/notes\n", r"\(mkdir\) " + ok)
+    vm.command("echo hello disk > /disk/notes/a.txt\n", sh)
+    vm.step("> writes a file", "cat /disk/notes/a.txt\n", r"(?m)^hello disk\r?\n\[process \d+ \(cat\) " + ok)
+    vm.command("echo second line >> /disk/notes/a.txt\n", sh)
+    vm.step(">> appends", "cat /disk/notes/a.txt\n", r"(?m)^hello disk\r?\nsecond line\r?\n\[process")
+    vm.command("ls /bin > /disk/bin.txt\n", sh)
+    vm.step("program output redirected to a file", "cat /disk/bin.txt\n",
+            r"(?m)^badptr\r?\ncat\r?\ncounter\r?\ncp\r?\n[\s\S]*spin\r?\n\[process \d+ \(cat\) " + ok)
+    vm.step("cp a program to the disk", "cp /bin/hello /disk/hello\n", r"\(cp\) " + ok)
+    vm.step("run a program from the disk", "/disk/hello\n",
+            r"Hello from user mode \(ring 3\)! My pid is \d+\r?\n\[process \d+ \(hello\) " + ok)
+    vm.step("cp a file that needs the indirect block", "cp /bin/sh /disk/sh2\n", r"\(cp\) " + ok)
+    vm.step("the copied shell runs", "/disk/sh2\n", r"user shell \(pid \d+\)[\s\S]*" + sh)
+    vm.step("and exits with its code", "exit 3\n", r"\(sh2\) exited with code 3\]\r?\n" + sh)
+    vm.step("ramdisk is read-only", "echo x > /etc/motd\n", r"sh: /etc/motd: read-only file system")
+    vm.step("mkdir of an existing name", "mkdir /disk/notes\n", r"mkdir: /disk/notes: file exists")
+    vm.step("rm of a non-empty directory", "rm /disk/notes\n", r"rm: /disk/notes: directory not empty")
+    vm.step("cat of a missing file", "cat /disk/nope\n", r"cat: /disk/nope: no such file or directory")
+    vm.step("rm a file", "rm /disk/notes/a.txt\n", r"\(rm\) " + ok)
+    vm.step("rm an empty directory", "rm /disk/notes\n", r"\(rm\) " + ok)
+    vm.step("ls /disk", "ls /disk\n", r"(?m)^bin\.txt\r?\nhello\r?\nsh2\r?\n\[process")
+    vm.step("leave the shell", "exit\n", r"Kernel monitor\.[\s\S]*hobby-kernel> ")
+
+
+def persistence_steps(vm: Session) -> None:
+    """Phase 12: the files written in the previous boot are still there."""
+    sh = r"sh\$ "
+    vm.step("files survive a reboot (ls)", "ls /disk\n", r"(?m)^bin\.txt\r?\nhello\r?\nsh2\r?\n\[process")
+    vm.step("files survive a reboot (cat)", "cat /disk/bin.txt\n", r"(?m)^badptr\r?\ncat\r?\n")
+    vm.step("programs on the disk still run", "/disk/hello\n", r"Hello from user mode \(ring 3\)!")
+    vm.command("exit\n")
+
+
+def check_disk_on_host(image: Path, bin_dir: Path, failures: list[str]) -> None:
+    """The second hkfs implementation checks what the kernel wrote."""
+    tool = Path(__file__).with_name("hkfs.py")
+
+    def check(name: str, ok: bool, detail: str = "") -> None:
+        print(f"{'PASS' if ok else 'FAIL'} {name}{': ' + detail if detail else ''}")
+        if not ok:
+            failures.append(name)
+
+    r = subprocess.run([sys.executable, str(tool), "fsck", str(image)], capture_output=True, text=True)
+    check("host fsck of the disk the kernel wrote", r.returncode == 0, r.stdout.strip().splitlines()[-1])
+    for disk_name, original in (("/hello", "hello"), ("/sh2", "sh")):
+        r = subprocess.run([sys.executable, str(tool), "cat", str(image), disk_name], capture_output=True)
+        expected = (bin_dir / original).read_bytes()
+        check(f"{disk_name} on disk is byte-identical to /bin/{original}", r.stdout == expected,
+              f"{len(r.stdout)} vs {len(expected)} bytes")
+    r = subprocess.run([sys.executable, str(tool), "cat", str(image), "/bin.txt"], capture_output=True, text=True)
+    listing = sorted(p.name for p in bin_dir.iterdir())
+    check("/bin.txt holds the ls /bin output", r.stdout.split() == listing)
 
 
 def process_steps(vm: Session) -> None:
@@ -407,6 +472,24 @@ def main() -> int:
     with Session(args, "user shell session", failures) as vm:
         if vm.boot(monitor=False):
             user_shell_steps(vm)
+
+    disk_dir = Path(tempfile.mkdtemp(prefix="kernel-disk-"))
+    disk = disk_dir / "disk.img"
+    subprocess.run([sys.executable, str(Path(__file__).with_name("hkfs.py")), "mkfs", str(disk), "4096"],
+                   check=True, capture_output=True)
+    with Session(args, "disk session", failures, disk) as vm:
+        if vm.boot(monitor=False):
+            disk_steps(vm)
+    with Session(args, "persistence session", failures, disk) as vm:
+        if vm.boot(monitor=False):
+            persistence_steps(vm)
+    if args.kernel and args.initrd:
+        check_disk_on_host(disk, Path(args.initrd).parent / "initrd" / "bin", failures)
+    if os.environ.get("KEEP_SMOKE_DIR") is None:
+        disk.unlink()
+        disk_dir.rmdir()
+    else:
+        print(f"disk image kept at {disk}")
 
     print("smoke test:", "FAILED " + ", ".join(failures) if failures else "all steps passed")
     return 1 if failures else 0

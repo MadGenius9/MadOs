@@ -5,17 +5,13 @@
 #include <stddef.h>
 #include <stdint.h>
 
-#include "fs.h"
 #include "idt.h"
+#include "vfs.h"
 
 #define TASK_MAX_FILES 8
 #define TASK_MAX_ARGS 16
 #define TASK_MAX_ARG_BYTES 1024
 
-struct open_file {
-    const struct fs_node *node; /* NULL = free slot */
-    uint32_t offset;
-};
 
 /* Preemptive round-robin multitasking on one CPU.
 
@@ -54,7 +50,9 @@ struct task {
     bool waited;          /* exit code collected by the parent */
     void (*entry)(void *);
     void *arg;
-    struct open_file files[TASK_MAX_FILES]; /* user processes' file descriptors */
+    struct vfs_file files[TASK_MAX_FILES]; /* user processes' file descriptors */
+    struct vfs_file stdout_file;           /* where write() goes if redirected */
+    bool stdout_redirected;
     struct task *next;
 };
 

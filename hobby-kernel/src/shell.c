@@ -12,8 +12,11 @@
 #include "kstring.h"
 #include "pit.h"
 #include "pmm.h"
+#include "errno.h"
+#include "exec.h"
 #include "fs.h"
 #include "task.h"
+#include "vfs.h"
 #include "vga.h"
 
 #define LINE_MAX 128
@@ -197,37 +200,50 @@ static void cmd_ls(const char *path)
 {
     if (*path == '\0')
         path = "/";
-    const struct fs_node *node = fs_lookup(path);
-    if (!node) {
-        kprintf("ls: %s: not found\n", path);
+    bool is_dir;
+    uint32_t size;
+    int err = vfs_stat(path, &is_dir, &size);
+    if (err) {
+        kprintf("ls: %s: %s\n", path, vfs_strerror(err));
         return;
     }
-    if (!node->is_dir) {
-        kprintf("%8u  %s\n", (unsigned)node->size, node->path);
+    if (!is_dir) {
+        kprintf("%8u  %s\n", (unsigned)size, path);
         return;
     }
-    const struct fs_node *child;
-    for (size_t i = 0; (child = fs_child(node, i)) != NULL; i++) {
-        if (child->is_dir)
-            kprintf("%8s  %s/\n", "<dir>", fs_basename(child));
-        else
-            kprintf("%8u  %s\n", (unsigned)child->size, fs_basename(child));
+    char name[FS_PATH_MAX];
+    char child[FS_PATH_MAX * 2];
+    for (uint32_t i = 0; vfs_readdir(path, i, name, sizeof(name), &is_dir) == 1; i++) {
+        if (is_dir) {
+            kprintf("%8s  %s/\n", "<dir>", name);
+            continue;
+        }
+        size_t plen = strlen(path);
+        memcpy(child, path, plen);
+        size_t off = plen;
+        if (plen > 1)
+            child[off++] = '/';
+        memcpy(child + off, name, strlen(name) + 1);
+        size = 0;
+        vfs_stat(child, &is_dir, &size);
+        kprintf("%8u  %s\n", (unsigned)size, name);
     }
 }
 
 static void cmd_cat(const char *path)
 {
-    const struct fs_node *node = fs_lookup(path);
-    if (!node) {
-        kprintf("cat: %s: not found\n", path);
+    struct vfs_file f;
+    int err = vfs_open(path, O_RDONLY, &f);
+    if (err) {
+        kprintf("cat: %s: %s\n", path, vfs_strerror(err));
         return;
     }
-    if (node->is_dir) {
-        kprintf("cat: %s: is a directory\n", path);
-        return;
+    char buf[256];
+    int n;
+    while ((n = vfs_read(&f, buf, sizeof(buf))) > 0) {
+        for (int i = 0; i < n; i++)
+            kputc(buf[i]);
     }
-    for (uint32_t i = 0; i < node->size; i++)
-        kputc((char)node->data[i]);
 }
 
 /* Splits `line` in place at spaces. Returns the number of words. */
@@ -279,30 +295,24 @@ static void launch(int argc, char **argv, bool background)
 {
     char path[FS_PATH_MAX];
     const char *name = argv[0];
-    if (name[0] == '/') {
-        if (strlen(name) >= sizeof(path)) {
-            kputs("run: path too long\n");
-            return;
-        }
-        memcpy(path, name, strlen(name) + 1);
-    } else {
-        if (strlen(name) + 6 >= sizeof(path)) {
-            kputs("run: name too long\n");
-            return;
-        }
-        memcpy(path, "/bin/", 5);
-        memcpy(path + 5, name, strlen(name) + 1);
-    }
-    const struct fs_node *node = fs_lookup(path);
-    if (!node || node->is_dir) {
-        kprintf("run: %s: no such program (type 'run' for the list)\n", path);
+    size_t len = strlen(name);
+    if (len + 6 >= sizeof(path)) {
+        kputs("run: name too long\n");
         return;
     }
-    const char *error = NULL;
-    struct task *t = task_create_user(fs_basename(node), node->data, node->size, argc, (const char *const *)argv,
-                                      &error);
+    if (name[0] == '/') {
+        memcpy(path, name, len + 1);
+    } else {
+        memcpy(path, "/bin/", 5);
+        memcpy(path + 5, name, len + 1);
+    }
+    int err = 0;
+    struct task *t = exec_spawn(path, argc, (const char *const *)argv, &err);
     if (!t) {
-        kprintf("run: %s: %s\n", path, error);
+        if (err == -ENOENT || err == -EISDIR)
+            kprintf("run: %s: no such program (type 'run' for the list)\n", path);
+        else
+            kprintf("run: %s: %s\n", path, vfs_strerror(err));
         return;
     }
     uint32_t pid = t->pid;
@@ -431,7 +441,9 @@ static void execute(char *line)
 void shell_run(void)
 {
     char line[LINE_MAX];
-    if (fs_lookup("/bin/sh")) {
+    bool is_dir;
+    uint32_t size;
+    if (vfs_stat("/bin/sh", &is_dir, &size) == 0 && !is_dir) {
         /* The user-mode shell is the normal way in; this kernel shell is a
            debug monitor that takes over when it exits. */
         kputs("\nStarting /bin/sh (type 'exit' there for the kernel monitor).\n");

@@ -56,9 +56,12 @@ USER_ASM_PROGRAMS := $(patsubst user/%.asm,%,$(wildcard user/*.asm))
 USER_BINS := $(addprefix $(BUILD)/initrd/bin/,$(USER_C_PROGRAMS) $(USER_ASM_PROGRAMS))
 INITRD_FILES := $(shell find initrd -type f 2>/dev/null)
 
+DISK := $(BUILD)/disk.img
+DISK_KIB := 4096
 QEMU_FLAGS := -m 128M -serial stdio -no-reboot -no-shutdown
+QEMU_DISK := -drive file=$(DISK),format=raw,if=ide,index=0
 
-.PHONY: all iso run run-curses run-kernel smoke smoke-iso test check clean
+.PHONY: all iso run run-curses run-kernel smoke smoke-iso test check clean disk
 
 all: $(KERNEL) $(INITRD)
 
@@ -101,6 +104,12 @@ $(addprefix $(BUILD)/initrd/bin/,$(USER_ASM_PROGRAMS)): $(BUILD)/initrd/bin/%: $
 $(INITRD): $(USER_BINS) $(INITRD_FILES) tools/mkinitrd.py
 	$(PYTHON) tools/mkinitrd.py $@ initrd $(BUILD)/initrd
 
+# The disk survives rebuilds and reboots: it is only created if missing.
+disk: $(DISK)
+
+$(DISK): | $(BUILD)
+	$(PYTHON) tools/hkfs.py mkfs $@ $(DISK_KIB)
+
 iso: $(ISO)
 
 $(ISO): $(KERNEL) $(INITRD) grub.cfg
@@ -111,14 +120,14 @@ $(ISO): $(KERNEL) $(INITRD) grub.cfg
 	cp grub.cfg $(BUILD)/isodir/boot/grub/grub.cfg
 	grub-mkrescue -o $@ $(BUILD)/isodir
 
-run: $(ISO)
-	$(QEMU) -cdrom $(ISO) $(QEMU_FLAGS)
+run: $(ISO) $(DISK)
+	$(QEMU) -cdrom $(ISO) $(QEMU_DISK) $(QEMU_FLAGS)
 
-run-curses: $(ISO)
-	$(QEMU) -cdrom $(ISO) -m 128M -display curses -no-reboot -no-shutdown
+run-curses: $(ISO) $(DISK)
+	$(QEMU) -cdrom $(ISO) $(QEMU_DISK) -m 128M -display curses -no-reboot -no-shutdown
 
-run-kernel: $(KERNEL) $(INITRD)
-	$(QEMU) -kernel $(KERNEL) -initrd $(INITRD) $(QEMU_FLAGS)
+run-kernel: $(KERNEL) $(INITRD) $(DISK)
+	$(QEMU) -kernel $(KERNEL) -initrd $(INITRD) $(QEMU_DISK) $(QEMU_FLAGS)
 
 smoke: $(KERNEL) $(INITRD)
 	$(PYTHON) tools/smoke_test.py --qemu $(QEMU) --kernel $(KERNEL) --initrd $(INITRD) --screenshot $(BUILD)/screen.png
@@ -143,11 +152,19 @@ $(BUILD)/fs_test: tests/fs_test.c src/fs.c src/fs.h | $(BUILD)
 $(BUILD)/elf_test: tests/elf_test.c src/elf.c src/elf.h | $(BUILD)
 	$(HOSTCC) $(TEST_CFLAGS) $< -o $@
 
-test: $(BUILD)/heap_test $(BUILD)/pmm_test $(BUILD)/fs_test $(BUILD)/elf_test $(INITRD) check
+$(BUILD)/hkfs_test: tests/hkfs_test.c src/hkfs.c src/hkfs.h | $(BUILD)
+	$(HOSTCC) $(TEST_CFLAGS) $< -o $@
+
+test: $(BUILD)/heap_test $(BUILD)/pmm_test $(BUILD)/fs_test $(BUILD)/elf_test $(BUILD)/hkfs_test $(INITRD) check
 	$(BUILD)/heap_test
 	$(BUILD)/pmm_test
 	$(BUILD)/fs_test $(INITRD)
 	$(BUILD)/elf_test $(BUILD)/initrd/bin/cat
+	$(PYTHON) tools/hkfs.py mkfs $(BUILD)/hkfs-empty.img 256 >/dev/null
+	$(BUILD)/hkfs_test $(BUILD)/hkfs-empty.img $(BUILD)/hkfs-out.img
+	$(PYTHON) tools/hkfs.py fsck $(BUILD)/hkfs-out.img
+	$(PYTHON) tools/hkfs.py cat $(BUILD)/hkfs-out.img /a.txt | grep -qx 'hello world'
+	$(PYTHON) tools/hkfs.py ls $(BUILD)/hkfs-out.img /keep
 
 clean:
 	rm -rf $(BUILD)

@@ -1,5 +1,6 @@
 /* sh - the user-mode shell. Runs programs from /bin with spawn + wait,
-   in the background with a trailing '&'. Finished background jobs are
+   in the background with a trailing '&', with stdout sent to a file by
+   "> FILE" (replace) or ">> FILE" (append). Finished background jobs are
    collected before each prompt so they do not linger as zombies. */
 #include "ulib.h"
 
@@ -70,11 +71,13 @@ static void help(void)
          "  help           this text\n"
          "  exit [CODE]    leave the shell\n"
          "Anything else runs /bin/NAME (or a path) with arguments; a final '&'\n"
-         "runs it in the background. Ctrl+C stops the program in the foreground.\n"
-         "Programs: cat, echo, hello, kill, ls, ps, sh, counter, spin, badptr, priv");
+         "runs it in the background, '> FILE' or '>> FILE' sends its output to a\n"
+         "file (on /disk). Ctrl+C stops the program in the foreground.\n"
+         "Programs: cat, cp, echo, hello, kill, ls, mkdir, ps, rm, sh, counter,\n"
+         "spin, badptr, priv");
 }
 
-static void run(int argc, char **argv, int background)
+static void run(int argc, char **argv, int background, const char *out_path, int append)
 {
     char path[PATH_MAX];
     size_t len = strlen(argv[0]);
@@ -90,7 +93,17 @@ static void run(int argc, char **argv, int background)
         memcpy(path + 5, argv[0], len + 1);
     }
     argv[argc] = 0;
-    int pid = spawn(path, argv);
+    int out = -1;
+    if (out_path) {
+        out = open(out_path, O_WRONLY | O_CREAT | (append ? O_APPEND : O_TRUNC));
+        if (out < 0) {
+            printf("sh: %s: %s\n", out_path, strerror(out));
+            return;
+        }
+    }
+    int pid = out >= 0 ? spawn_redirect(path, argv, out) : spawn(path, argv);
+    if (out >= 0)
+        close(out); /* the child has its own copy */
     if (pid < 0) {
         printf("sh: %s: %s\n", argv[0], strerror(pid));
         return;
@@ -127,14 +140,25 @@ int main(void)
             puts("sh: too many arguments");
             continue;
         }
-        if (argc == 0)
+        /* "> FILE" or ">> FILE" at the end redirects stdout. */
+        const char *out_path = 0;
+        int append = 0;
+        if (argc >= 2 && (strcmp(argv[argc - 2], ">") == 0 || strcmp(argv[argc - 2], ">>") == 0)) {
+            append = argv[argc - 2][1] == '>';
+            out_path = argv[argc - 1];
+            argc -= 2;
+        }
+        if (argc == 0) {
+            if (out_path)
+                puts("sh: missing command before redirection");
             continue;
+        }
         if (strcmp(argv[0], "exit") == 0)
             return argc > 1 ? atoi(argv[1]) : 0;
         if (strcmp(argv[0], "help") == 0) {
             help();
             continue;
         }
-        run(argc, argv, background);
+        run(argc, argv, background, out_path, append);
     }
 }
