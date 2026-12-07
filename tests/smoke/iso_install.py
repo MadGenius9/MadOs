@@ -1,26 +1,30 @@
 #!/usr/bin/env python3
-"""End-to-end installer ISO test (unattended install, then boot the result).
+"""End-to-end installer ISO test (install, then boot the result).
 
 1. Extracts the installer kernel/initrd and the volume label from the ISO
    (the ISO itself is not modified).
-2. Builds a tiny disk image labelled OEMDRV that contains an unattended
-   kickstart. Anaconda loads `ks.cfg` from an OEMDRV volume automatically;
-   real users never have one attached, so the shipped ISO has no
-   auto-install path.
+2. Unattended (default): builds a tiny disk image labelled OEMDRV that
+   contains a kickstart. Anaconda loads `ks.cfg` from an OEMDRV volume
+   automatically; real users never have one attached, so the shipped ISO
+   has no auto-install path.
+   Interactive (--interactive): no kickstart, so Anaconda applies the ISO's
+   own interactive-defaults.ks, as for a real user; tests/smoke/anaconda_tui.py
+   then answers the text UI over the serial console (whole disk, user
+   `mados` as administrator, root locked) and begins the installation.
 3. Boots the installer in QEMU (UEFI) against a scratch target disk in the
-   work directory; the kickstart installs the MadOS image embedded in the
-   ISO and powers off.
+   work directory and waits for the installation to finish.
 4. Boots the installed disk with tests/smoke/vm_smoke.py.
 
 Only files under the work directory are written. Requires xorriso,
 mkfs.vfat (dosfstools) and mcopy (mtools) in addition to QEMU/OVMF.
 
-    iso_install.py [--iso out/x.iso] [--payload REF] [--target-ref REF]
+    iso_install.py [--interactive] [--iso out/x.iso] [--payload REF] [--target-ref REF]
 """
 from __future__ import annotations
 
 import argparse
 import re
+import secrets
 import shutil
 import subprocess
 import sys
@@ -30,6 +34,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "scripts"))
 sys.path.insert(0, str(ROOT / "tests" / "smoke"))
+import anaconda_tui  # noqa: E402
 import vm  # noqa: E402
 
 KICKSTART = """\
@@ -90,12 +95,34 @@ def oemdrv_image(work: Path, kickstart: str) -> Path:
     return img
 
 
+def answer_ui(cfg: vm.VmConfig, proc: subprocess.Popen, timeout: int) -> str | None:
+    """Drives the installer's text UI to the end; returns an error or None."""
+    # A fresh password per run, never stored: the dev image logs `mados` in
+    # automatically, and the disk is discarded after the test.
+    driver = anaconda_tui.Driver(user="mados", password=secrets.token_urlsafe(18) + "-Aa1")
+    console = None
+    try:
+        console = anaconda_tui.Console(cfg.serial_sock)
+        anaconda_tui.drive(console, driver, start_timeout=900, install_timeout=timeout)
+        return None
+    except (anaconda_tui.UiError, TimeoutError, ConnectionError, OSError) as e:
+        if proc.poll() is not None:
+            return f"QEMU exited ({proc.returncode}) during the interactive install"
+        screen = anaconda_tui.last_screen(console.pending) if console else ""
+        return f"interactive install: {e}" + "".join(f"\n         {l}" for l in screen.splitlines()[-25:])
+    finally:
+        if console:
+            console.close()
+
+
 def main(argv: list[str]) -> int:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--iso", help="installer ISO (default: newest out/*.iso)")
     ap.add_argument("--payload", help="image reference inside the ISO (default: out/image-ref)")
     ap.add_argument("--target-ref", default="ghcr.io/madgenius9/mados:dev")
-    ap.add_argument("--workdir", default=str(vm.OUT / "iso-install"))
+    ap.add_argument("--interactive", action="store_true",
+                    help="no kickstart: answer the installer's text UI like a user would")
+    ap.add_argument("--workdir", help="default: out/iso-install (out/iso-install-interactive)")
     ap.add_argument("--install-timeout", type=int, default=3600)
     ns = ap.parse_args(argv)
 
@@ -104,7 +131,7 @@ def main(argv: list[str]) -> int:
         print("iso_install: no ISO; run `make iso` first", file=sys.stderr)
         return 2
     payload = ns.payload or (vm.OUT / "image-ref").read_text().strip()
-    work = Path(ns.workdir)
+    work = Path(ns.workdir or vm.OUT / ("iso-install-interactive" if ns.interactive else "iso-install"))
     if work.exists():
         shutil.rmtree(work)
     work.mkdir(parents=True)
@@ -112,8 +139,14 @@ def main(argv: list[str]) -> int:
     label = iso_label(iso)
     kernel = extract(iso, "/images/pxeboot/vmlinuz", work / "vmlinuz")
     initrd = extract(iso, "/images/pxeboot/initrd.img", work / "initrd.img")
-    oemdrv = oemdrv_image(work, KICKSTART.format(payload=payload, target=ns.target_ref))
-    print(f"iso_install: ISO {iso.name} label={label} payload={payload}", flush=True)
+    if ns.interactive:
+        # The ISO's interactive-defaults.ks names the payload; the UI does the rest.
+        extra = ["-no-reboot"]
+    else:
+        oemdrv = oemdrv_image(work, KICKSTART.format(payload=payload, target=ns.target_ref))
+        extra = ["-drive", f"file={oemdrv},if=virtio,format=raw,readonly=on"]
+    mode = "interactive" if ns.interactive else "unattended"
+    print(f"iso_install: ISO {iso.name} label={label} payload={payload} mode={mode}", flush=True)
 
     cfg = vm.VmConfig(
         workdir=work,
@@ -127,13 +160,21 @@ def main(argv: list[str]) -> int:
         audio="none",
         fresh=True,
         persist=True,
-        extra=["-drive", f"file={oemdrv},if=virtio,format=raw,readonly=on"],
+        serial_socket=ns.interactive,
+        extra=extra,
     )
     cmd = vm.build_command(cfg)
     print("qemu: " + " ".join(cmd), flush=True)
     started = time.monotonic()
     with (work / "qemu.log").open("w") as log:
         proc = subprocess.Popen(cmd, stdout=log, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL)
+        if ns.interactive:
+            error = answer_ui(cfg, proc, ns.install_timeout)
+            if error:
+                proc.kill()
+                proc.wait()
+                print(f"[FAIL] install: {error} (see {cfg.serial_log})")
+                return 1
         try:
             rc = proc.wait(timeout=ns.install_timeout)
         except subprocess.TimeoutExpired:
@@ -147,7 +188,7 @@ def main(argv: list[str]) -> int:
         detail = failed.group(0) if failed else f"qemu exit {rc}"
         print(f"[FAIL] install: {detail} (see {cfg.serial_log})")
         return 1
-    print(f"[PASS] install: unattended install finished in {time.monotonic() - started:.0f}s")
+    print(f"[PASS] install: {mode} install finished in {time.monotonic() - started:.0f}s")
 
     # Boot the installed system and run the regular smoke test against it.
     import vm_smoke  # noqa: E402

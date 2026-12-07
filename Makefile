@@ -11,6 +11,8 @@
 #   make vm-iso        boot the newest installer ISO in QEMU (scratch disk)
 #   make smoke         automated boot/session/network/reboot/shutdown test
 #   make iso-test      unattended install from the ISO, then smoke-test it
+#   make iso-test-interactive  install through the installer's text UI, then
+#                      smoke-test it
 #   make clean         remove build outputs
 
 SHELL := /bin/sh
@@ -20,7 +22,7 @@ VERSION := $(shell $(PYTHON) scripts/product.py version)
 STAGING := out/staging
 
 .PHONY: all setup build build-release stage test test-unit test-lint test-config \
-        test-harness image disk iso vm vm-iso smoke iso-test clean version help
+        test-harness image disk iso vm vm-iso smoke iso-test iso-test-interactive clean version help
 
 all: build
 
@@ -60,6 +62,7 @@ test-config: stage
 
 # Boots a tiny guest to prove the smoke-test harness works (no MadOS image needed).
 test-harness:
+	$(PYTHON) tests/smoke/anaconda_tui.py --self-test
 	sh tests/smoke/selftest.sh
 
 image:
@@ -82,6 +85,9 @@ smoke:
 
 iso-test:
 	$(PYTHON) tests/smoke/iso_install.py
+
+iso-test-interactive:
+	$(PYTHON) tests/smoke/iso_install.py --interactive
 
 clean:
 	$(CARGO) clean

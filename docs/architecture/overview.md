@@ -193,3 +193,4 @@ target rather than from screenshots. See [testing.md](../development/testing.md)
 - [ADR-003](ADR-003-mados-ai.md) — Assistant architecture and safety model
 - [ADR-004](ADR-004-updates.md) — Transactional updates and rollback
 - [ADR-005](ADR-005-ui-toolkit.md) — GTK 4 + Rust for MadOS system applications
+- [ADR-006](ADR-006-account-labels.md) — Account database labels on installed systems (restorecon at boot)
