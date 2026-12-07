@@ -29,6 +29,7 @@ if have python3 && python3 -c 'import sys; sys.exit(sys.version_info < (3, 11))'
 if have dbus-daemon; then ok "dbus-daemon (D-Bus integration tests)"; else note "dbus-daemon missing: D-Bus integration tests will be skipped"; hint dbus-daemon dbus dbus; fi
 if have pulseaudio; then ok "pulseaudio (audio integration test server)"; else note "pulseaudio missing: the audio integration test will be skipped"; hint pulseaudio pulseaudio pulseaudio; fi
 if have shellcheck; then ok "shellcheck"; else note "shellcheck missing: shell lint skipped"; hint ShellCheck shellcheck shellcheck; fi
+if have desktop-file-validate; then ok "desktop-file-validate"; else note "desktop-file-validate missing: .desktop file checks skipped"; hint desktop-file-utils desktop-file-utils desktop-file-utils; fi
 if have rsvg-convert; then ok "rsvg-convert"; else note "rsvg-convert missing: wallpaper staged as SVG locally"; hint librsvg2-tools librsvg2-bin librsvg; fi
 
 echo "Image (make image / make disk / make iso):"
@@ -44,6 +45,14 @@ echo "Virtual machines (make vm / make smoke):"
 if have qemu-system-x86_64; then ok "QEMU $(qemu-system-x86_64 --version | head -n1 | awk '{print $4}')"; else bad "qemu-system-x86_64"; hint qemu-kvm qemu-system-x86 qemu-full; fi
 if have qemu-img; then ok "qemu-img"; else bad "qemu-img"; hint qemu-img qemu-utils qemu-img; fi
 if python3 -c "import sys; sys.path.insert(0, '$ROOT/scripts'); import vm; sys.exit(vm.find_ovmf() is None)"; then ok "UEFI firmware (OVMF)"; else bad "UEFI firmware (OVMF)"; hint edk2-ovmf ovmf edk2-ovmf; fi
+# tests/smoke/selftest.sh (make test-harness) packs a busybox initramfs.
+if have cpio; then ok "cpio (harness self-test initramfs)"; else bad "cpio (harness self-test initramfs)"; hint cpio cpio cpio; fi
+if have file; then ok "file (harness self-test)"; else bad "file (harness self-test)"; hint file file file; fi
+static_busybox=""
+for b in "$(command -v busybox 2>/dev/null || true)" /bin/busybox /usr/bin/busybox /usr/lib/busybox/busybox-static /usr/sbin/busybox; do
+    if [ -n "$b" ] && [ -x "$b" ] && have file && file "$b" | grep -q 'statically linked'; then static_busybox=$b; break; fi
+done
+if [ -n "$static_busybox" ]; then ok "static busybox (harness self-test)"; else bad "static busybox (harness self-test)"; hint busybox busybox-static busybox; fi
 if [ -e /dev/kvm ] && [ -r /dev/kvm ] && [ -w /dev/kvm ]; then ok "KVM acceleration"; elif [ -e /dev/kvm ]; then note "/dev/kvm exists but is not accessible: add yourself to the 'kvm' group"; else note "no /dev/kvm: VMs will use slow software emulation"; fi
 
 echo

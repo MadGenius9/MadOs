@@ -13,6 +13,12 @@ ROOT=$(cd "$(dirname "$0")/../.." && pwd)
 WORK="$ROOT/out/selftest"
 mkdir -p "$WORK"
 
+# Fail fast: without these the initramfs below would be empty and the guest
+# would only panic until the boot timeout.
+for tool in cpio gzip file qemu-system-x86_64; do
+    command -v "$tool" >/dev/null 2>&1 || { echo "selftest: $tool is required (run 'make setup')" >&2; exit 2; }
+done
+
 kernel=${MADOS_SELFTEST_KERNEL:-}
 if [ -z "$kernel" ] && [ -r "/boot/vmlinuz-$(uname -r)" ]; then
     kernel="/boot/vmlinuz-$(uname -r)"
@@ -60,6 +66,9 @@ poweroff -f
 INIT
 chmod 0755 "$WORK/initramfs/init"
 (cd "$WORK/initramfs" && find . | cpio -o -H newc --quiet | gzip -1) > "$WORK/initramfs.img"
+# A pipeline's status is only gzip's, so check the result: busybox alone is ~1 MiB.
+size=$(wc -c < "$WORK/initramfs.img")
+[ "$size" -gt 100000 ] || { echo "selftest: initramfs is only $size bytes; packing it failed" >&2; exit 2; }
 
 echo "selftest: kernel $kernel"
 exec python3 "$ROOT/tests/smoke/vm_smoke.py" \
