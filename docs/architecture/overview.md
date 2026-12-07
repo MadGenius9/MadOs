@@ -122,7 +122,7 @@ service's own D-Bus API is used directly, which already enforces polkit):
 
 | Area | Owner today | MadOS API plan |
 |---|---|---|
-| Wi-Fi, networking | NetworkManager D-Bus | **done for status + radio**: `mados_api::network` is the single client used by Settings and mados-ai (NM polkit applies to the user) |
+| Wi-Fi, networking | NetworkManager D-Bus | **done for status, radio and joining networks** (scan, list, connect with password; saved profiles reused): `mados_api::network` is the single client used by Settings and mados-ai (NM polkit applies to the user: `wifi.scan`, `network-control`, `settings.modify.*`) |
 | Bluetooth | BlueZ D-Bus | **done for status + adapter power**: `mados_api::bluetooth`, shared by Settings and mados-ai |
 | Audio | PipeWire (`pipewire-pulse`) | **done for output volume/mute**: `mados-audio` uses PipeWire's PulseAudio-compatible client API (libpulse) as the user; output selection and input later |
 | Displays, brightness | sysfs DRM + logind `SetBrightness` | **done for outputs + brightness**: `mados_api::display`, shared by Settings and mados-ai; modes/arrangement belong to the compositor (KWin), later |
@@ -151,8 +151,11 @@ Categories (sidebar order): About, Network & Wi-Fi, Bluetooth, Display,
 Sound, Power, Storage, Users, Applications, Updates, Assistant, Privacy.
 
 Implemented with real data/actions in 0.1: **About**, **Network & Wi-Fi**
-(NetworkManager status, devices, addresses; Wi-Fi radio switch authorized by
-NetworkManager's polkit; selecting networks still delegated to KDE),
+(NetworkManager status, devices, addresses; Wi-Fi radio switch; scanning,
+listing and joining open, WPA/WPA2/WPA3 Personal and Enhanced Open networks
+with a password prompt, all authorized by NetworkManager's polkit; a profile
+created for a failed attempt is deleted so a wrong password is not kept;
+hidden and enterprise networks still delegated to KDE),
 **Bluetooth** (BlueZ adapter state, paired/connected devices, adapter power;
 pairing still delegated to KDE), **Display** (connected outputs and preferred
 modes from sysfs; backlight slider through logind `SetBrightness`; modes and
