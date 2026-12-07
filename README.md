@@ -53,7 +53,12 @@ KDE Plasma (Fedora Kinoite) as a temporary bootstrap, and this README says so.
 - Assistant: "How much battery is left?", "Why is my laptop running
   slowly?", "Check for updates" answered from real data; "Turn Bluetooth on",
   "Set the volume to 30%", "Install updates" ask for confirmation first;
-  "sudo rm -rf /" is refused. Settings → Assistant → mados-ai →
+  "Is Wi-Fi on?" and "Is Bluetooth on?" answered from NetworkManager and
+  BlueZ; "Connect my mouse" / "Disconnect my headphones" (paired devices,
+  found by name or kind) ask first; "Open Wi-Fi settings" shows that page of
+  MadOS Settings, starting it if needed (mock NetworkManager/BlueZ and a mock
+  Settings app on a private bus; page switching checked in a live GTK
+  window); "sudo rm -rf /" is refused. Settings → Assistant → mados-ai →
   org.mados.System1 verified end to end with a simulated bootc.
 - `org.mados.System1`: power and update actions are polkit-gated against the
   caller; update/rollback jobs run one at a time and report completion

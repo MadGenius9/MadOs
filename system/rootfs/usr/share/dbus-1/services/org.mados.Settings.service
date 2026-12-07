@@ -1,0 +1,4 @@
+[D-BUS Service]
+Name=org.mados.Settings
+Exec=/usr/bin/mados-settings --gapplication-service
+SystemdService=mados-settings.service

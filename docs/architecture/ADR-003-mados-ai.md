@@ -48,15 +48,25 @@ system APIs over D-Bus: org.mados.System1 (polkit), NetworkManager, BlueZ, login
 | system.info | SystemInfo | read-only | mados-core |
 | power.battery | BatteryStatus | read-only | `/sys/class/power_supply` |
 | system.diagnose | DiagnosePerformance | read-only | `/proc` load, memory, top RSS |
+| network.status | NetworkStatus | read-only | NetworkManager (radio, connections, connectivity) |
+| bluetooth.status | BluetoothStatus | read-only | BlueZ (adapter power, paired and connected devices) |
+| settings.open | OpenSettings { page } | read-only (shows a window) | `show-page` action of `org.mados.Settings` via `org.freedesktop.Application.ActivateAction`; page from a closed enum; D-Bus activation starts Settings when needed |
 | power.off / power.reboot | PowerOff / Reboot | privileged | org.mados.System1 (polkit) |
 | network.wifi.set | SetWifi | settings | NetworkManager `WirelessEnabled` |
 | bluetooth.set | SetBluetooth | settings | BlueZ `Adapter1.Powered` |
+| bluetooth.connect / bluetooth.disconnect | ConnectDevice / DisconnectDevice | settings | BlueZ `Device1.Connect` / `Disconnect`, paired devices only, matched by name or kind ("headphones") |
 | display.brightness.set | SetBrightness | settings | logind `Session.SetBrightness` |
 | sound.volume.set / sound.mute.set | SetVolume / SetMuted | settings | `mados-audio` (user's sound server) |
 | updates.check | CheckUpdates | read-only | org.mados.System1 `CheckForUpdate` (polkit updates.check) |
 | updates.install | InstallUpdate | privileged | org.mados.System1 `StartUpdate` (confirmation + polkit admin auth); waits for `UpdateJobFinished` |
-| bluetooth.connect, files.search, apps.open, apps.install | … | — | **not implemented** |
+| files.search, apps.open, apps.install | … | — | **not implemented** |
 | system.command | RunCommand | forbidden | always denied |
+
+Opening a Settings page needs no confirmation: it changes nothing, and the
+page asks before any change it makes. The assistant starts no program for
+it; the session bus activates Settings. "Connect to Wi-Fi" opens the Network
+page rather than joining from the assistant, because choosing a network and
+typing its password belong there.
 
 Wi-Fi, Bluetooth, brightness and update actions go through the shared
 `mados_api` clients and `org.mados.System1`; they are tested against mock

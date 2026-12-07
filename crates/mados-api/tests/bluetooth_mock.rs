@@ -86,3 +86,49 @@ fn refusal_and_missing_service() {
         assert!(err.to_string().contains("not authorized"), "{err}");
     });
 }
+
+#[test]
+fn connects_and_disconnects_paired_devices() {
+    let Some(bus) = PrivateBus::start() else {
+        eprintln!("SKIP: dbus-daemon not available");
+        return;
+    };
+    zbus::block_on(async {
+        let _server = mock_bluez::serve(&bus.1, false).await;
+        let conn = client(&bus).await;
+        let s = bluetooth::status(&conn).await.unwrap();
+        let bluetooth::DeviceMatch::Found(mouse) = bluetooth::find_device(&s, "mouse") else {
+            panic!("mouse not found");
+        };
+        assert_eq!(mouse.path, "/org/bluez/hci0/dev_AA_BB_CC_DD_EE_02");
+        bluetooth::connect(&conn, &mouse.path).await.unwrap();
+        bluetooth::disconnect(&conn, "/org/bluez/hci0/dev_AA_BB_CC_DD_EE_01")
+            .await
+            .unwrap();
+        let after = bluetooth::status(&conn).await.unwrap();
+        let state: Vec<(&str, bool)> = after.devices.iter().map(|d| (d.name.as_str(), d.connected)).collect();
+        assert_eq!(state, [("Mouse", true), ("Headphones", false)]);
+        assert!(
+            bluetooth::connect(&conn, "/org/bluez/hci0/dev_AA_BB_CC_DD_EE_03")
+                .await
+                .is_err(),
+            "an unpaired device does not connect"
+        );
+    });
+}
+
+#[test]
+fn connect_refused() {
+    let Some(bus) = PrivateBus::start() else {
+        eprintln!("SKIP: dbus-daemon not available");
+        return;
+    };
+    zbus::block_on(async {
+        let _server = mock_bluez::serve(&bus.1, true).await;
+        let conn = client(&bus).await;
+        let err = bluetooth::connect(&conn, "/org/bluez/hci0/dev_AA_BB_CC_DD_EE_02")
+            .await
+            .expect_err("refused");
+        assert!(err.to_string().contains("not authorized"), "{err}");
+    });
+}

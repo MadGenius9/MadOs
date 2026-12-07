@@ -1,6 +1,8 @@
 //! Mock BlueZ for tests and UI development: one adapter (hci0) with a
 //! connected headset, a paired-but-disconnected mouse and an unpaired
 //! nearby device, published through an ObjectManager at "/" like bluetoothd.
+//! Devices answer `Connect`/`Disconnect` like BlueZ: unpaired devices fail,
+//! and with `deny` every call is refused.
 
 use zbus::interface;
 use zbus::zvariant::{ObjectPath, OwnedObjectPath};
@@ -40,10 +42,28 @@ pub struct Device {
     pub paired: bool,
     pub connected: bool,
     pub icon: &'static str,
+    pub deny: bool,
 }
 
 #[interface(name = "org.bluez.Device1")]
 impl Device {
+    async fn connect(&mut self) -> zbus::fdo::Result<()> {
+        if self.deny {
+            return Err(zbus::fdo::Error::AccessDenied("not authorized".into()));
+        }
+        if !self.paired {
+            return Err(zbus::fdo::Error::Failed("Page Timeout".into()));
+        }
+        self.connected = true;
+        Ok(())
+    }
+    async fn disconnect(&mut self) -> zbus::fdo::Result<()> {
+        if self.deny {
+            return Err(zbus::fdo::Error::AccessDenied("not authorized".into()));
+        }
+        self.connected = false;
+        Ok(())
+    }
     #[zbus(property)]
     fn alias(&self) -> String {
         self.alias.into()
@@ -78,6 +98,7 @@ pub async fn serve(address: &str, deny: bool) -> zbus::Connection {
         paired,
         connected,
         icon,
+        deny,
     };
     zbus::connection::Builder::address(address)
         .unwrap()

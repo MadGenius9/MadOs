@@ -53,6 +53,8 @@ pub fn confirmation_prompt(intent: &Intent) -> String {
         Intent::SetVolume { percent } => format!("Set the volume to {percent}%?"),
         Intent::SetMuted { muted: true } => "Mute the sound?".into(),
         Intent::SetMuted { muted: false } => "Unmute the sound?".into(),
+        Intent::ConnectDevice { name } => format!("Connect the Bluetooth device \"{name}\"?"),
+        Intent::DisconnectDevice { name } => format!("Disconnect the Bluetooth device \"{name}\"?"),
         Intent::InstallUpdate => {
             "Download and install the system update? It takes effect after a restart; the current version is kept for rollback.".into()
         }
@@ -62,7 +64,6 @@ pub fn confirmation_prompt(intent: &Intent) -> String {
 
 fn unsupported_message(intent: &Intent) -> String {
     let what = match intent {
-        Intent::ConnectDevice { .. } => "Connecting Bluetooth devices",
         Intent::FindFile { .. } => "Searching files",
         Intent::OpenApp { .. } => "Opening apps and projects",
         Intent::InstallApp { .. } => "Installing software",
@@ -185,6 +186,11 @@ impl<O: SystemOps> Assistant<O> {
             Intent::SystemInfo => self.ops.system_info().await,
             Intent::BatteryStatus => self.ops.battery().await,
             Intent::DiagnosePerformance => self.ops.diagnose().await,
+            Intent::NetworkStatus => self.ops.network_status().await,
+            Intent::BluetoothStatus => self.ops.bluetooth_status().await,
+            Intent::ConnectDevice { name } => self.ops.connect_device(name).await,
+            Intent::DisconnectDevice { name } => self.ops.disconnect_device(name).await,
+            Intent::OpenSettings { page } => self.ops.open_settings(*page).await,
             Intent::PowerOff => self.ops.power(Power::Off).await,
             Intent::Reboot => self.ops.power(Power::Reboot).await,
             Intent::SetWifi { enabled } => self.ops.set_wifi(*enabled).await,
@@ -256,6 +262,21 @@ mod tests {
         fn install_update(&self) -> BoxFuture<'_, OpResult> {
             self.log("install-update")
         }
+        fn network_status(&self) -> BoxFuture<'_, OpResult> {
+            self.log("network-status")
+        }
+        fn bluetooth_status(&self) -> BoxFuture<'_, OpResult> {
+            self.log("bluetooth-status")
+        }
+        fn connect_device<'a>(&'a self, name: &'a str) -> BoxFuture<'a, OpResult> {
+            self.log(&format!("connect {name}"))
+        }
+        fn disconnect_device<'a>(&'a self, name: &'a str) -> BoxFuture<'a, OpResult> {
+            self.log(&format!("disconnect {name}"))
+        }
+        fn open_settings(&self, page: crate::intent::SettingsPage) -> BoxFuture<'_, OpResult> {
+            self.log(&format!("settings {}", page.id()))
+        }
     }
 
     fn assistant() -> (Assistant<FakeOps>, FakeOps) {
@@ -311,6 +332,37 @@ mod tests {
     }
 
     #[test]
+    fn device_actions_need_confirmation_questions_do_not() {
+        let (a, ops) = assistant();
+        assert_eq!(zbus::block_on(a.ask(":1.1", "is wifi on?")).status, ReplyStatus::Done);
+        assert_eq!(
+            zbus::block_on(a.ask(":1.1", "is bluetooth on?")).status,
+            ReplyStatus::Done
+        );
+        let open = zbus::block_on(a.ask(":1.1", "open bluetooth settings"));
+        assert_eq!(open.status, ReplyStatus::Done);
+        assert_eq!(
+            calls(&ops),
+            vec!["network-status", "bluetooth-status", "settings bluetooth"]
+        );
+
+        for (text, call) in [
+            ("connect to my headphones", "connect headphones"),
+            ("disconnect the mouse", "disconnect mouse"),
+        ] {
+            let r = zbus::block_on(a.ask(":1.1", text));
+            assert_eq!(r.status, ReplyStatus::NeedsConfirmation, "{text}");
+            assert!(r.message.contains('?'), "{}", r.message);
+            assert!(
+                !calls(&ops).contains(&call.to_string()),
+                "nothing runs before confirmation"
+            );
+            zbus::block_on(a.confirm(":1.1", &r.request_id.unwrap()));
+            assert_eq!(calls(&ops).last().unwrap(), call);
+        }
+    }
+
+    #[test]
     fn cancel_discards() {
         let (a, ops) = assistant();
         let r = zbus::block_on(a.ask(":1.1", "reboot"));
@@ -346,5 +398,32 @@ mod tests {
         assert!(Intent::from_provider_json(r#"{"intent":"reboot","now":true}"#).is_err());
         assert!(Intent::from_provider_json(r#"{"intent":"set_brightness","percent":101}"#).is_err());
         assert!(Intent::from_provider_json(r#"{"intent":"install_app","name":"a\u0000b"}"#).is_err());
+        assert_eq!(
+            Intent::from_provider_json(r#"{"intent":"open_settings","page":"network"}"#),
+            Ok(Intent::OpenSettings {
+                page: crate::intent::SettingsPage::Network
+            })
+        );
+        assert!(
+            Intent::from_provider_json(r#"{"intent":"open_settings","page":"../../etc"}"#).is_err(),
+            "pages are a closed set"
+        );
+        assert!(Intent::from_provider_json(r#"{"intent":"open_settings"}"#).is_err());
+    }
+
+    #[test]
+    fn settings_page_names_match_the_app() {
+        use crate::intent::SettingsPage;
+        let app = include_str!("../../../apps/mados-settings/src/main.rs");
+        for page in SettingsPage::ALL {
+            let wire = serde_json::to_value(page).unwrap();
+            assert_eq!(wire, page.id(), "serialized name is the page name");
+            assert!(
+                app.contains(&format!("add(\"{}\", \"{}\"", page.id(), page.title())),
+                "mados-settings has no page {} titled {}",
+                page.id(),
+                page.title()
+            );
+        }
     }
 }

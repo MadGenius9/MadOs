@@ -117,6 +117,13 @@ Errors: `org.mados.System1.Error.NotAuthorized`, `…Error.Failed`, `…Error.Bu
 (true when requests are processed on the device). Replies are
 JSON `AssistantReply` (`crates/mados-api/src/lib.rs`).
 
+`org.mados.Settings` (session bus, `/org/mados/Settings`, mados-settings):
+the GApplication's `org.freedesktop.Application` interface with one action,
+`show-page(s)` (page name, e.g. `network`). The assistant opens pages
+through it; `--page=NAME` uses it too, so a running window switches page.
+D-Bus activation (`mados-settings.service`, user) starts Settings when it
+is not running.
+
 Service boundaries for other areas (planned; until then the owning upstream
 service's own D-Bus API is used directly, which already enforces polkit):
 

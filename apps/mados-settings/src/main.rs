@@ -9,8 +9,10 @@ mod pages;
 mod widgets;
 
 use gtk::prelude::*;
-use gtk::{gdk, glib};
+use gtk::{gdk, gio, glib};
 use mados_core::Product;
+use std::cell::RefCell;
+use std::ops::ControlFlow;
 use std::path::PathBuf;
 
 pub const APP_ID: &str = "org.mados.Settings";
@@ -47,7 +49,24 @@ fn css(product: &Product) -> String {
     )
 }
 
-fn build(app: &gtk::Application) {
+thread_local! {
+    /// Page stack of the open window, so a request for a page reaches it.
+    static STACK: RefCell<glib::WeakRef<gtk::Stack>> = RefCell::default();
+}
+
+/// Shows the window, building it on first use, at `page` when given.
+/// Unknown page names keep the current page.
+fn present(app: &gtk::Application, page: Option<&str>) {
+    let stack = STACK.with(|s| s.borrow().upgrade()).unwrap_or_else(|| build(app));
+    if let Some(page) = page.filter(|p| stack.child_by_name(p).is_some()) {
+        stack.set_visible_child_name(page);
+    }
+    if let Some(window) = stack.root().and_downcast::<gtk::Window>() {
+        window.present();
+    }
+}
+
+fn build(app: &gtk::Application) -> gtk::Stack {
     let product = Product::load();
     let provider = gtk::CssProvider::new();
     provider.load_from_string(&css(&product));
@@ -82,29 +101,55 @@ fn build(app: &gtk::Application) {
     layout.append(&gtk::Separator::new(gtk::Orientation::Vertical));
     layout.append(&stack);
 
-    let window = gtk::ApplicationWindow::builder()
+    // The application holds the window; `present` finds it through the stack.
+    let _window = gtk::ApplicationWindow::builder()
         .application(app)
         .title(format!("{} Settings", product.product.name))
         .default_width(960)
         .default_height(640)
         .child(&layout)
         .build();
-    if let Some(page) = initial_page() {
-        stack.set_visible_child_name(&page);
-    }
-    window.present();
-}
-
-/// `--page=NAME` (e.g. from the About launcher) or `MADOS_SETTINGS_PAGE`.
-fn initial_page() -> Option<String> {
-    std::env::args()
-        .find_map(|a| a.strip_prefix("--page=").map(str::to_string))
-        .or_else(|| std::env::var("MADOS_SETTINGS_PAGE").ok())
+    STACK.with(|s| s.replace(stack.downgrade()));
+    stack
 }
 
 fn main() -> glib::ExitCode {
     let app = gtk::Application::builder().application_id(APP_ID).build();
-    app.connect_activate(build);
-    // Our own flags are handled above; GTK sees only the program name.
-    app.run_with_args(&std::env::args().take(1).collect::<Vec<_>>())
+    app.add_main_option(
+        "page",
+        glib::Char::from(b'\0'),
+        glib::OptionFlags::NONE,
+        glib::OptionArg::String,
+        "Show this page (about, network, bluetooth, display, sound, …)",
+        Some("NAME"),
+    );
+    // `show-page` is also how the assistant opens a page: it calls
+    // org.freedesktop.Application.ActivateAction on org.mados.Settings,
+    // which D-Bus activation starts when it is not running.
+    let show_page = gio::ActionEntry::builder("show-page")
+        .parameter_type(Some(glib::VariantTy::STRING))
+        .activate(|app: &gtk::Application, _, param| present(app, param.and_then(|p| p.str())))
+        .build();
+    app.add_action_entries([show_page]);
+    // `--page=NAME` (e.g. from the About launcher) or `MADOS_SETTINGS_PAGE`
+    // goes through the same action, so it also reaches a window that is
+    // already open in another process.
+    app.connect_handle_local_options(|app, options| {
+        let page = options
+            .lookup::<String>("page")
+            .ok()
+            .flatten()
+            .or_else(|| std::env::var("MADOS_SETTINGS_PAGE").ok());
+        if let Some(page) = page {
+            if app.register(gio::Cancellable::NONE).is_ok() {
+                app.activate_action("show-page", Some(&page.to_variant()));
+                if app.is_remote() {
+                    return ControlFlow::Break(glib::ExitCode::SUCCESS);
+                }
+            }
+        }
+        ControlFlow::Continue(())
+    });
+    app.connect_activate(|app| present(app, None));
+    app.run()
 }

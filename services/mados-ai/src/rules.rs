@@ -4,7 +4,7 @@
 //! text. It exists so the full request → intent → policy → API pipeline works
 //! without any model, offline, and as a fallback.
 
-use crate::intent::Intent;
+use crate::intent::{Intent, SettingsPage};
 
 fn has_any(text: &str, words: &[&str]) -> bool {
     words.iter().any(|w| text.contains(w))
@@ -42,6 +42,67 @@ fn first_number(text: &str) -> Option<u32> {
     digits.parse().ok()
 }
 
+/// Words that name a Settings page, checked in this order.
+const PAGE_WORDS: &[(&[&str], SettingsPage)] = &[
+    (
+        &["wi-fi", "wifi", "wireless", "network", "internet", "ethernet"],
+        SettingsPage::Network,
+    ),
+    (&["bluetooth"], SettingsPage::Bluetooth),
+    (&["display", "screen", "monitor", "brightness"], SettingsPage::Display),
+    (&["sound", "audio", "volume", "speaker"], SettingsPage::Sound),
+    (&["power", "battery"], SettingsPage::Power),
+    (&["storage", "disk"], SettingsPage::Storage),
+    (&["user", "account"], SettingsPage::Users),
+    (&["app", "application"], SettingsPage::Apps),
+    (&["update"], SettingsPage::Updates),
+    (&["assistant"], SettingsPage::Assistant),
+    (&["privacy"], SettingsPage::Privacy),
+    (&["about"], SettingsPage::About),
+];
+
+/// "Open Wi-Fi settings", "show the sound settings", "settings".
+fn settings_page(t: &str) -> Option<SettingsPage> {
+    let asks_to_show = ["open", "show", "go to", "take me to", "launch", "bring up"]
+        .iter()
+        .any(|v| t.starts_with(v));
+    let names_settings = has_any(t, &["settings", "preferences"]);
+    if !(names_settings && (asks_to_show || t == "settings")) {
+        return None;
+    }
+    Some(
+        PAGE_WORDS
+            .iter()
+            .find(|(words, _)| has_any(t, words))
+            .map(|(_, page)| *page)
+            .unwrap_or(SettingsPage::About),
+    )
+}
+
+fn is_wifi_word(t: &str) -> bool {
+    has_any(t, &["wi-fi", "wifi", "wireless", "network", "internet"])
+}
+
+/// Questions about the radios ("Is Wi-Fi on?"), answered without changing
+/// anything. Checked before the on/off rules, which would read "on" as a
+/// request.
+fn status_question(t: &str) -> Option<Intent> {
+    let question = ["is ", "are ", "am i ", "what", "which", "do i ", "how is "]
+        .iter()
+        .any(|q| t.starts_with(q))
+        || t.contains("status");
+    if !question {
+        return None;
+    }
+    if t.contains("bluetooth") || t.contains("devices") {
+        return Some(Intent::BluetoothStatus);
+    }
+    if is_wifi_word(t) || has_any(t, &["online", "connected"]) {
+        return Some(Intent::NetworkStatus);
+    }
+    None
+}
+
 pub fn parse(input: &str) -> Option<Intent> {
     let t = input.trim().to_lowercase();
     let t = t.trim_end_matches(['.', '?', '!']).trim();
@@ -67,6 +128,13 @@ pub fn parse(input: &str) -> Option<Intent> {
         return Some(Intent::RunCommand {
             command: input.trim().to_string(),
         });
+    }
+
+    if let Some(page) = settings_page(t) {
+        return Some(Intent::OpenSettings { page });
+    }
+    if let Some(intent) = status_question(t) {
+        return Some(intent);
     }
 
     if has_any(
@@ -188,8 +256,23 @@ pub fn parse(input: &str) -> Option<Intent> {
     ) {
         return Some(Intent::DiagnosePerformance);
     }
-    if has_any(t, &["connect to", "pair with", "pair my"]) {
-        if let Some(name) = object_after(t, &["connect to", "pair with", "pair my"]) {
+    if t.starts_with("disconnect ") {
+        let rest = t.trim_start_matches("disconnect ").trim_start_matches("from ");
+        if let Some(name) = object_after(rest, &[""]) {
+            if !is_wifi_word(&name) {
+                return Some(Intent::DisconnectDevice { name });
+            }
+        }
+    }
+    if has_any(t, &["connect to", "connect my", "pair with", "pair my"]) {
+        if let Some(name) = object_after(t, &["connect to", "connect my", "pair with", "pair my"]) {
+            // Joining a network needs the network list (and maybe a
+            // password), which belong to the Settings page.
+            if is_wifi_word(&name) {
+                return Some(Intent::OpenSettings {
+                    page: SettingsPage::Network,
+                });
+            }
             return Some(Intent::ConnectDevice { name });
         }
     }
@@ -316,6 +399,68 @@ mod tests {
         assert_eq!(
             p("install discord"),
             Some(Intent::InstallApp { name: "discord".into() })
+        );
+    }
+
+    #[test]
+    fn settings_pages() {
+        let page = |s: &str| match p(s) {
+            Some(Intent::OpenSettings { page }) => page,
+            other => panic!("{s}: {other:?}"),
+        };
+        assert_eq!(page("Open Wi-Fi settings"), SettingsPage::Network);
+        assert_eq!(page("show me the bluetooth settings"), SettingsPage::Bluetooth);
+        assert_eq!(page("go to display settings"), SettingsPage::Display);
+        assert_eq!(page("open sound settings"), SettingsPage::Sound);
+        assert_eq!(page("open power settings"), SettingsPage::Power);
+        assert_eq!(page("open the privacy settings"), SettingsPage::Privacy);
+        assert_eq!(page("open update settings"), SettingsPage::Updates);
+        assert_eq!(page("Settings"), SettingsPage::About);
+        assert_eq!(page("open settings"), SettingsPage::About);
+        assert_eq!(page("connect to wifi"), SettingsPage::Network);
+        assert_eq!(page("connect to the home network"), SettingsPage::Network);
+        assert_eq!(
+            p("open firefox"),
+            Some(Intent::OpenApp { name: "firefox".into() }),
+            "apps are not settings"
+        );
+    }
+
+    #[test]
+    fn status_questions_change_nothing() {
+        assert_eq!(p("Is Wi-Fi on?"), Some(Intent::NetworkStatus));
+        assert_eq!(p("am I connected to the internet"), Some(Intent::NetworkStatus));
+        assert_eq!(p("what network am I on"), Some(Intent::NetworkStatus));
+        assert_eq!(p("wifi status"), Some(Intent::NetworkStatus));
+        assert_eq!(p("is bluetooth on"), Some(Intent::BluetoothStatus));
+        assert_eq!(p("which devices are connected?"), Some(Intent::BluetoothStatus));
+        assert_eq!(p("turn wifi on"), Some(Intent::SetWifi { enabled: true }));
+        assert_eq!(
+            p("am i up to date"),
+            Some(Intent::CheckUpdates),
+            "not a network question"
+        );
+    }
+
+    #[test]
+    fn bluetooth_devices() {
+        assert_eq!(
+            p("connect my mouse"),
+            Some(Intent::ConnectDevice { name: "mouse".into() })
+        );
+        assert_eq!(
+            p("Disconnect my headphones"),
+            Some(Intent::DisconnectDevice {
+                name: "headphones".into()
+            })
+        );
+        assert_eq!(
+            p("disconnect from the speaker"),
+            Some(Intent::DisconnectDevice { name: "speaker".into() })
+        );
+        assert_ne!(
+            p("disconnect from wifi"),
+            Some(Intent::DisconnectDevice { name: "wifi".into() })
         );
     }
 
