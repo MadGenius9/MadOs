@@ -25,7 +25,7 @@ KDE Plasma (Fedora Kinoite) as a temporary bootstrap, and this README says so.
 | **Boots in QEMU/KVM (UEFI)** | **verified in CI run #2**: `MADOS_BOOT_OK` 57 s after power-on (version 0.1.0-dev, Fedora kernel 7.2.8-200.fc44), `graphical.target` reached with **no failed units**, an active **Wayland KDE session** (KDE's first-boot wizard, found out in run #6), network up (DHCP 10.0.2.15), clean **reboot** to a second successful boot, clean **shutdown** (QEMU exit 0) |
 | **Development user's desktop** | **verified in CI runs #7 and #8**: Plasma Login Manager logs `mados` in (`MADOS_SESSION_OK type=wayland class=user desktop=KDE user=mados`, about 70 s after power-on); the desktop shows the MadOS wallpaper and, at first login, the MadOS first-run window, while KDE's Welcome Center ("Welcome to Fedora!", seen in run #7) stays closed (`first_run=running kde_welcome=absent`, run #8). Fedora 44 KDE uses **Plasma Login Manager**, not SDDM; the sessions in runs #2–#5 belonged to KDE's first-boot wizard (`plasma-setup` user) |
 | Installer ISO (`bootc-generic-iso`) | **verified in a VM (CI run #19)**: the ISO builds, an unattended Anaconda install (test kickstart on an `OEMDRV` disk) completes in 393 s, and the installed system passes the full smoke test: no failed units, **SELinux enforcing**, autologin of `mados`, apps, audio, MadOS first-run window, MadOS defaults, services, network, reboot, shutdown. Interactive installs and real hardware are not tested yet (M8). Fixed on the way: `autovt@.service` (#9), text-login default target (#12), SELinux disabled by the installer's `selinux=0` (#13), `/etc/.pwd.lock` mislabelled by Anaconda (#15). Known leftover: on installed systems `systemd-tmpfiles` may not relabel `shadow`/`gshadow` (SELinux `relabelto` denial; no failure observed) |
-| MadOS components (Rust) | 57 unit/integration tests: D-Bus policy tests on a private bus; mock NetworkManager/BlueZ/AccountsService/logind; fake and simulated bootc; real PulseAudio server |
+| MadOS components (Rust) | 64 unit/integration tests: D-Bus policy tests on a private bus; mock NetworkManager/BlueZ/AccountsService/logind; fake and simulated bootc; real PulseAudio server |
 | MadOS Settings (GTK 4) | every category has a real page (About, Network & Wi-Fi, Bluetooth, Display, Sound, Power, Storage, Users, Applications, Updates, Assistant, Privacy); verified headless against mocks/real test servers, not yet inside the VM |
 | VM tooling + smoke test | verified: harness self-test (real kernel, TCG) and the MadOS image (KVM) in CI |
 | Physical hardware | **untested — do not install** |
@@ -60,7 +60,9 @@ KDE Plasma (Fedora Kinoite) as a temporary bootstrap, and this README says so.
   (private-bus tests, fake `bootc` executable).
 - Settings pages driven headless: Network & Wi-Fi and Bluetooth (mock
   NetworkManager/BlueZ; switches always show the service's real state,
-  refusals shown as "Not authorized."), Sound (real PulseAudio test server,
+  refusals shown as "Not authorized."; Wi-Fi scan, network list, joining
+  open, saved and password-protected networks, a wrong password asking
+  again and not being kept), Sound (real PulseAudio test server,
   cross-checked with `pactl`), Display (sysfs; brightness via logind,
   mock-tested), Users (mock AccountsService), Applications (desktop entries),
   Updates (check → install → pending restart, simulated bootc), Privacy
@@ -76,8 +78,8 @@ AccountsService, PipeWire and bootc.
 ### Not implemented yet
 
 Account setup during install, automatic rollback, published and signed
-update images (so "Check for Updates" has nothing to find yet), choosing a
-Wi-Fi network, pairing Bluetooth devices, choosing sound devices, display
+update images (so "Check for Updates" has nothing to find yet), hidden and
+enterprise (802.1X) Wi-Fi networks, pairing Bluetooth devices, choosing sound devices, display
 modes and adding users in MadOS Settings (each page says so and opens the
 KDE module), assistant model providers, MadOS shell, file manager and
 terminal (Dolphin and Konsole are used).

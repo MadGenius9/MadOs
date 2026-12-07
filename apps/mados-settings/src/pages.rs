@@ -656,14 +656,17 @@ pub fn network() -> gtk::Widget {
     wifi_row.append(&switch);
     content.append(&wifi_row);
 
+    let status = widgets::status_label();
+    let wifi = WifiList::new(status.clone());
+    content.append(&wifi.card);
+    content.append(&status);
     let grid = Rc::new(RefCell::new(InfoGrid::new()));
     content.append(&grid.borrow().grid);
-    let status = widgets::status_label();
-    content.append(&status);
     content.append(
         &gtk::Label::builder()
             .label(format!(
-                "Choosing and connecting to networks is not yet implemented in {} Settings.",
+                "Hidden and enterprise (802.1X) networks, VPNs and connection details are not yet available in {} \
+                 Settings.",
                 product_name()
             ))
             .xalign(0.0)
@@ -691,22 +694,24 @@ pub fn network() -> gtk::Widget {
     let syncing = Rc::new(std::cell::Cell::new(false));
 
     let load: Rc<dyn Fn()> = {
-        let (grid, status, summary, switch, wifi_note, syncing) = (
+        let (grid, status, summary, switch, wifi_note, syncing, wifi) = (
             grid.clone(),
             status.clone(),
             summary.clone(),
             switch.clone(),
             wifi_note.clone(),
             syncing.clone(),
+            wifi.clone(),
         );
         Rc::new(move || {
-            let (grid, status, summary, switch, wifi_note, syncing) = (
+            let (grid, status, summary, switch, wifi_note, syncing, wifi) = (
                 grid.clone(),
                 status.clone(),
                 summary.clone(),
                 switch.clone(),
                 wifi_note.clone(),
                 syncing.clone(),
+                wifi.clone(),
             );
             bg::run(network_status, move |r| {
                 let mut g = grid.borrow_mut();
@@ -720,6 +725,7 @@ pub fn network() -> gtk::Widget {
                         syncing.set(false);
                         let has_wifi = s.has_wifi_device();
                         switch.set_sensitive(has_wifi && s.wifi_hardware_enabled);
+                        wifi.set_available(has_wifi && s.wifi_enabled && s.wifi_hardware_enabled);
                         wifi_note.set_label(if !has_wifi {
                             "No Wi-Fi adapter detected."
                         } else if !s.wifi_hardware_enabled {
@@ -746,6 +752,7 @@ pub fn network() -> gtk::Widget {
                     Err(e) => {
                         summary.set_label("Network status unavailable");
                         switch.set_sensitive(false);
+                        wifi.set_available(false);
                         status.set_label(&format!("NetworkManager: {}", bg::describe(&e)));
                     }
                 }
@@ -783,9 +790,328 @@ pub fn network() -> gtk::Widget {
             glib::Propagation::Stop
         });
     }
+    *wifi.after_change.borrow_mut() = Some(load.clone());
     load();
     refresh.connect_clicked(move |_| load());
     root.upcast()
+}
+
+/// What became of a request to join a network.
+enum JoinResult {
+    Connected,
+    /// NetworkManager tried and failed (often a wrong password).
+    Failed,
+    /// Still connecting when we stopped waiting.
+    Pending,
+    /// Refused before trying (not authorized, out of range, bad password…).
+    Refused(String),
+}
+
+/// Joins `ssid` and waits for NetworkManager's verdict. A profile created
+/// for a failed attempt is removed again, so a wrong password is not kept.
+fn join_wifi(ssid: &str, password: Option<&str>) -> JoinResult {
+    use mados_api::network;
+    let conn = match bg::system_bus() {
+        Ok(c) => c,
+        Err(e) => return JoinResult::Refused(bg::describe(&e)),
+    };
+    let attempt = match zbus::block_on(network::connect_wifi(conn.inner(), ssid, password)) {
+        Ok(a) => a,
+        Err(zbus::Error::Failure(m)) => return JoinResult::Refused(m),
+        Err(e) => return JoinResult::Refused(bg::describe(&e)),
+    };
+    for _ in 0..90 {
+        std::thread::sleep(std::time::Duration::from_millis(500));
+        match zbus::block_on(network::activation_state(conn.inner(), &attempt.active_connection)) {
+            Ok(Some(network::ACTIVE_STATE_ACTIVATED)) => return JoinResult::Connected,
+            Ok(Some(s)) if s <= network::ACTIVE_STATE_ACTIVATING => continue,
+            Ok(_) | Err(_) => {
+                if let Some(p) = &attempt.created_profile {
+                    let _ = zbus::block_on(network::forget_profile(conn.inner(), p));
+                }
+                return JoinResult::Failed;
+            }
+        }
+    }
+    JoinResult::Pending
+}
+
+fn scan_wifi(scan: bool) -> zbus::Result<mados_api::network::WifiScan> {
+    let conn = bg::system_bus()?;
+    if scan && zbus::block_on(mados_api::network::request_wifi_scan(conn.inner()))? {
+        // NetworkManager publishes results as access points answer.
+        std::thread::sleep(std::time::Duration::from_secs(4));
+    }
+    zbus::block_on(mados_api::network::wifi_networks(conn.inner()))
+}
+
+fn signal_icon(strength: u8) -> &'static str {
+    match strength {
+        80.. => "network-wireless-signal-excellent-symbolic",
+        55.. => "network-wireless-signal-good-symbolic",
+        30.. => "network-wireless-signal-ok-symbolic",
+        5.. => "network-wireless-signal-weak-symbolic",
+        _ => "network-wireless-signal-none-symbolic",
+    }
+}
+
+/// The list of visible Wi-Fi networks with Scan and Connect.
+struct WifiList {
+    card: gtk::Box,
+    list: gtk::ListBox,
+    note: gtk::Label,
+    scan: gtk::Button,
+    status: gtk::Label,
+    busy: std::cell::Cell<bool>,
+    available: std::cell::Cell<Option<bool>>,
+    /// Reloads the page's network status after a change.
+    after_change: RefCell<Option<Rc<dyn Fn()>>>,
+}
+
+impl WifiList {
+    fn new(status: gtk::Label) -> Rc<Self> {
+        let card = gtk::Box::builder()
+            .orientation(gtk::Orientation::Vertical)
+            .spacing(8)
+            .css_classes(["card"])
+            .visible(false)
+            .build();
+        let header = gtk::Box::new(gtk::Orientation::Horizontal, 12);
+        header.append(
+            &gtk::Label::builder()
+                .label("Wi-Fi networks")
+                .xalign(0.0)
+                .hexpand(true)
+                .css_classes(["heading"])
+                .build(),
+        );
+        let scan = gtk::Button::with_label("Scan");
+        header.append(&scan);
+        card.append(&header);
+        let note = widgets::status_label();
+        card.append(&note);
+        let list = gtk::ListBox::builder()
+            .selection_mode(gtk::SelectionMode::None)
+            .css_classes(["boxed-list"])
+            .build();
+        card.append(&list);
+        let this = Rc::new(Self {
+            card,
+            list,
+            note,
+            scan,
+            status,
+            busy: Default::default(),
+            available: Default::default(),
+            after_change: Default::default(),
+        });
+        let weak = Rc::downgrade(&this);
+        this.scan.connect_clicked(move |_| {
+            if let Some(this) = weak.upgrade() {
+                this.refresh(true);
+            }
+        });
+        this
+    }
+
+    /// Shows the list when the radio is on; lists (and scans) on first show.
+    fn set_available(self: &Rc<Self>, available: bool) {
+        self.card.set_visible(available);
+        if self.available.replace(Some(available)) != Some(available) && available {
+            self.refresh(true);
+        }
+    }
+
+    fn set_busy(&self, busy: bool) {
+        self.busy.set(busy);
+        self.scan.set_sensitive(!busy);
+        self.list.set_sensitive(!busy);
+    }
+
+    fn refresh(self: &Rc<Self>, scan: bool) {
+        if self.busy.get() {
+            return;
+        }
+        self.set_busy(true);
+        if scan {
+            self.note.set_label("Scanning…");
+        }
+        let this = self.clone();
+        bg::run(
+            move || scan_wifi(scan),
+            move |r| {
+                this.set_busy(false);
+                match r {
+                    Ok(s) => this.show(&s.networks),
+                    Err(e) => {
+                        this.show(&[]);
+                        this.note
+                            .set_label(&format!("Could not list networks: {}", bg::describe(&e)));
+                    }
+                }
+            },
+        );
+    }
+
+    fn show(self: &Rc<Self>, networks: &[mados_api::network::WifiNetwork]) {
+        self.list.remove_all();
+        self.list.set_visible(!networks.is_empty());
+        self.note
+            .set_label(if networks.is_empty() { "No networks found." } else { "" });
+        for n in networks {
+            self.list.append(&self.row(n));
+        }
+    }
+
+    fn row(self: &Rc<Self>, n: &mados_api::network::WifiNetwork) -> gtk::Box {
+        let row = gtk::Box::builder()
+            .orientation(gtk::Orientation::Horizontal)
+            .spacing(12)
+            .margin_top(6)
+            .margin_bottom(6)
+            .margin_start(6)
+            .margin_end(6)
+            .build();
+        row.append(&gtk::Image::from_icon_name(signal_icon(n.strength)));
+        let text = gtk::Box::new(gtk::Orientation::Vertical, 2);
+        text.set_hexpand(true);
+        text.append(&gtk::Label::builder().label(&n.ssid).xalign(0.0).build());
+        let mut detail = vec![n.security.label().to_string(), format!("{}%", n.strength)];
+        if n.frequency_mhz >= 5900 {
+            detail.push("6 GHz".into());
+        } else if n.frequency_mhz >= 4900 {
+            detail.push("5 GHz".into());
+        } else if n.frequency_mhz > 0 {
+            detail.push("2.4 GHz".into());
+        }
+        if n.active {
+            detail.insert(0, "Connected".into());
+        } else if n.saved {
+            detail.insert(0, "Saved".into());
+        }
+        text.append(
+            &gtk::Label::builder()
+                .label(detail.join(" · "))
+                .xalign(0.0)
+                .css_classes(["dim-label"])
+                .build(),
+        );
+        row.append(&text);
+        let button = gtk::Button::builder().valign(gtk::Align::Center).build();
+        if n.active {
+            button.set_label("Connected");
+            button.set_sensitive(false);
+        } else if !n.security.supported() {
+            button.set_label("Not supported");
+            button.set_sensitive(false);
+            button.set_tooltip_text(Some("Use KDE System Settings for this network."));
+        } else {
+            button.set_label("Connect");
+            let (this, n) = (self.clone(), n.clone());
+            button.connect_clicked(move |_| {
+                if n.security.needs_password() && !n.saved {
+                    this.ask_password(n.clone(), None);
+                } else {
+                    this.join(n.clone(), None);
+                }
+            });
+        }
+        row.append(&button);
+        row
+    }
+
+    fn join(self: &Rc<Self>, n: mados_api::network::WifiNetwork, password: Option<String>) {
+        self.set_busy(true);
+        self.status.set_label(&format!("Connecting to “{}”…", n.ssid));
+        let this = self.clone();
+        let ssid = n.ssid.clone();
+        bg::run(
+            move || join_wifi(&ssid, password.as_deref()),
+            move |r| {
+                this.set_busy(false);
+                this.status.set_label("");
+                match r {
+                    JoinResult::Connected => this.status.set_label(&format!("Connected to “{}”.", n.ssid)),
+                    JoinResult::Pending => this.status.set_label(&format!("Still connecting to “{}”…", n.ssid)),
+                    JoinResult::Failed if n.security.needs_password() => {
+                        this.ask_password(n.clone(), Some("Could not connect. Check the password and try again."))
+                    }
+                    JoinResult::Failed => this.status.set_label(&format!("Could not connect to “{}”.", n.ssid)),
+                    JoinResult::Refused(m) => this
+                        .status
+                        .set_label(&format!("Could not connect to “{}”: {m}", n.ssid)),
+                }
+                if let Some(reload) = this.after_change.borrow().as_ref() {
+                    reload();
+                }
+                this.refresh(false);
+            },
+        );
+    }
+
+    /// Modal password prompt; joins on Connect.
+    fn ask_password(self: &Rc<Self>, n: mados_api::network::WifiNetwork, error: Option<&str>) {
+        let window = gtk::Window::builder()
+            .title("Wi-Fi password")
+            .modal(true)
+            .resizable(false)
+            .default_width(360)
+            .build();
+        if let Some(parent) = self.card.root().and_downcast::<gtk::Window>() {
+            window.set_transient_for(Some(&parent));
+        }
+        let body = gtk::Box::new(gtk::Orientation::Vertical, 12);
+        body.add_css_class("page");
+        body.append(
+            &gtk::Label::builder()
+                .label(format!("Enter the password for “{}”.", n.ssid))
+                .xalign(0.0)
+                .wrap(true)
+                .build(),
+        );
+        let entry = gtk::PasswordEntry::builder()
+            .show_peek_icon(true)
+            .activates_default(true)
+            .build();
+        body.append(&entry);
+        let problem = widgets::status_label();
+        problem.set_label(error.unwrap_or(""));
+        body.append(&problem);
+        let buttons = gtk::Box::builder()
+            .orientation(gtk::Orientation::Horizontal)
+            .spacing(8)
+            .halign(gtk::Align::End)
+            .build();
+        let cancel = gtk::Button::with_label("Cancel");
+        let connect = gtk::Button::builder()
+            .label("Connect")
+            .css_classes(["suggested-action"])
+            .build();
+        buttons.append(&cancel);
+        buttons.append(&connect);
+        body.append(&buttons);
+        window.set_child(Some(&body));
+        window.set_default_widget(Some(&connect));
+        {
+            let window = window.clone();
+            cancel.connect_clicked(move |_| window.close());
+        }
+        {
+            let (this, window, entry) = (self.clone(), window.clone(), entry.clone());
+            connect.connect_clicked(move |_| {
+                let password = entry.text().to_string();
+                match mados_api::network::validate_password(n.security, &password) {
+                    Ok(()) => {
+                        window.close();
+                        this.join(n.clone(), Some(password));
+                    }
+                    Err(m) => problem.set_label(m),
+                }
+            });
+        }
+        window.present();
+        entry.grab_focus();
+    }
 }
 
 // ---------------------------------------------------------------- Bluetooth
