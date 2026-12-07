@@ -30,8 +30,9 @@ qcow2 and the ISO; both the qcow2 and a system installed unattended from the
 ISO (OEMDRV kickstart) pass the full smoke test: no failed units, SELinux
 enforcing, autologin of the dev user `mados` into Wayland Plasma, apps,
 audio, MadOS first-run window (KDE's Welcome Center is off), MadOS defaults,
-services, network, reboot, shutdown. Interactive installs and real hardware
-(M8) are untested.
+services, network, reboot, shutdown. An interactive (text UI) install
+completes (run #36) but its result fails the smoke test (btrfs default:
+systemd-remount-fs fails; no autologin). Real hardware (M8) is untested.
 
 Lessons that are easy to break again:
 - Fedora 44 KDE uses Plasma Login Manager, not SDDM: configure it in
