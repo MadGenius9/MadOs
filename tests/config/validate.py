@@ -103,6 +103,9 @@ def validate_containerfile() -> None:
     # systemd-remount-fs.service failed on the installed system (CI run #36).
     check("default_scheme = PLAIN" in installer and "conf.d" in installer,
           "installer must default automatic partitioning to plain partitions (anaconda conf.d)")
+    # A separate /home partition cannot be mounted on bootc (/home -> var/home; CI run #44).
+    check("default_partitioning =\\n    /  (min 15 GiB)\\n" in installer,
+          "installer default partitioning must create only / (no /home partition on bootc)")
     test_ks = (ROOT / "tests/smoke/iso_install.py").read_text()
     # Anaconda copies a selinux= boot option to the installed system (CI run #13).
     for name, text in (("image/installer/Containerfile", installer), ("tests/smoke/iso_install.py", test_ks)):
