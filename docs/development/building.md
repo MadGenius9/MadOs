@@ -7,7 +7,7 @@ command for your distribution. It installs nothing.
 
 | Purpose | Needs |
 |---|---|
-| Components (`make build`, `make test`) | Rust (stable), GTK 4 and libpulse dev files, Python ≥ 3.11, dbus-daemon, pulseaudio (test server), shellcheck, rsvg-convert |
+| Components (`make build`, `make test`) | Rust (stable), GTK 4 and libpulse dev files, Python ≥ 3.11, dbus-daemon, pulseaudio (test server), shellcheck, rsvg-convert, desktop-file-validate; for the harness self-test also cpio, file and a static busybox |
 | Image (`make image`, `make disk`, `make iso`) | podman (run as root via sudo), openssl, ~50 GiB free disk, network access to `quay.io`, Fedora mirrors and `ghcr.io` |
 | VMs (`make vm`, `make smoke`) | qemu-system-x86_64, qemu-img, OVMF (UEFI firmware), ideally `/dev/kvm` access |
 
@@ -104,17 +104,30 @@ For `--page=sound`, any PulseAudio-compatible server works (set
 
 ## Building in this repository's cloud development environment
 
-The environment in which MadOS 0.1 was bootstrapped (Ubuntu 24.04 container)
-**cannot build the image**: its network policy denies `quay.io`,
-`registry.fedoraproject.org` and all Fedora mirrors (HTTP 403), and it has no
-`/dev/kvm`. Running `make image` there fails at the first `FROM` pull
-(`pinging container registry quay.io: … Forbidden`). Everything else
-(`make build`, `make test` including the QEMU harness self-test under TCG)
-runs there.
+The cloud container (Ubuntu 24.04) starts without most prerequisites. Install
+them with apt; `make setup` lists them:
 
-To build there, allow `quay.io`, `cdn.quay.io`/`*.quay.io`,
-`registry.fedoraproject.org`, `mirrors.fedoraproject.org`,
-`dl.fedoraproject.org` and `download.fedoraproject.org` (plus the mirrors it
-redirects to) in the environment's network settings. GitHub Actions
-(`.github/workflows/ci.yml`, job `image`) builds and boots the image with
-KVM and is the reference build path.
+```sh
+sudo apt-get install libgtk-4-dev libpulse-dev pulseaudio shellcheck \
+    librsvg2-bin desktop-file-utils podman qemu-system-x86 qemu-utils ovmf \
+    busybox-static cpio file
+```
+
+Checked on 2026-12-07:
+
+- `make build` and `make test` pass (the harness self-test runs under TCG;
+  there is no `/dev/kvm`).
+- The network reaches `quay.io`, `ghcr.io` and the Fedora mirrors, but only
+  through an egress proxy on `127.0.0.1` that re-signs TLS. `make image`
+  passes when every `podman build` gets `--network=host` and the proxy's CA
+  bundle (`/root/.ccr/ca-bundle.crt`) mounted over
+  `/etc/pki/ca-trust/extracted/pem/tls-ca-bundle.pem`, e.g. through a
+  `podman` wrapper script placed first on `PATH`. Without that, `dnf` in
+  the builder stage cannot connect.
+- `make disk` and `make iso` **cannot run there**: the container's kernel
+  has no GPT/MBR partition support, so the loop-device partitions
+  image-builder creates never appear (`/dev/loop0p4: Can't lookup
+  blockdev`). `make smoke` therefore has no disk to boot.
+
+GitHub Actions (`.github/workflows/ci.yml`, job `image`) builds and boots the
+image with KVM and is the reference build path.

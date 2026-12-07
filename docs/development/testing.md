@@ -6,7 +6,7 @@
 | Unit + integration | `make test-unit` | anywhere | product metadata, sysinfo (fixture trees), bootc status parsing, intent parsing, policy table, confirmation flow, strict provider JSON; **D-Bus integration** on a private `dbus-daemon`: power actions refused without authorization, polkit subject is the caller |
 | Static config | `make test-config` | anywhere | product.toml schema, no hard-coded product name, Containerfile ends with `bootc container lint`, os-release merge keeps Fedora compatibility keys, unit hardening (`NoNewPrivileges`, absolute `ExecStart`, `SyslogIdentifier`), `systemd-analyze verify`, XML well-formedness, polkit `allow_any` never `yes`, D-Bus activation files, desktop files, dev-only autologin, no credentials, shellcheck |
 | Reproducibility | `sh scripts/repro-check.sh` | anywhere | the staged tree is byte-identical across two builds from the same inputs (`SOURCE_DATE_EPOCH`) |
-| Harness self-test | `make test-harness` | needs QEMU + OVMF (KVM optional) | boots a real Linux kernel with a busybox initramfs that emits the MadOS markers; proves the QEMU/UEFI invocation, serial capture, QMP screenshots and shutdown detection |
+| Harness self-test | `make test-harness` | needs QEMU + OVMF (KVM optional), cpio, file, static busybox | boots a real Linux kernel with a busybox initramfs that emits the MadOS markers; proves the QEMU/UEFI invocation, serial capture, QMP screenshots and shutdown detection |
 | Image build | `make image disk` | Fedora network access + root podman | the image builds and passes `bootc container lint` |
 | VM smoke | `make smoke` | needs a built disk; KVM strongly recommended | see below |
 

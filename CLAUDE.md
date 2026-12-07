@@ -44,8 +44,10 @@ Lessons that are easy to break again:
 - The boot report prints SELinux denials as `MADOS_AVC`; smoke markers are
   matched as complete lines.
 
-The bootstrap environment blocks Fedora's servers, so the CI
-`image` job is the reference build. See `docs/roadmap.md` for status.
+The cloud development environment can build the image (through its egress
+proxy) but not the disk or ISO (no partition support in its kernel, no KVM),
+so the CI `image` job is the reference build; see
+`docs/development/building.md`. See `docs/roadmap.md` for status.
 image-builder only accepts some blueprint customizations for bootc disks
 (see `BOOTC_DISK_CUSTOMIZATIONS` in tests/config/validate.py).
 
