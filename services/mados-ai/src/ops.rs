@@ -7,7 +7,11 @@
 //!   Wi-Fi      → NetworkManager WirelessEnabled
 //!   Bluetooth  → BlueZ Adapter1.Powered
 //!   brightness → logind Session.SetBrightness (active session only)
+//!   Bluetooth devices → BlueZ Device1.Connect / Disconnect (paired only)
+//!   Settings pages → org.mados.Settings `show-page` action (session bus)
 
+use crate::intent::SettingsPage;
+use mados_api::bluetooth::{self, DeviceMatch};
 use mados_core::sysinfo::{self, format_bytes, SessionEnv};
 use std::collections::HashMap;
 use std::future::Future;
@@ -28,6 +32,11 @@ pub trait SystemOps: Send + Sync {
     fn system_info(&self) -> BoxFuture<'_, OpResult>;
     fn battery(&self) -> BoxFuture<'_, OpResult>;
     fn diagnose(&self) -> BoxFuture<'_, OpResult>;
+    fn network_status(&self) -> BoxFuture<'_, OpResult>;
+    fn bluetooth_status(&self) -> BoxFuture<'_, OpResult>;
+    fn connect_device<'a>(&'a self, name: &'a str) -> BoxFuture<'a, OpResult>;
+    fn disconnect_device<'a>(&'a self, name: &'a str) -> BoxFuture<'a, OpResult>;
+    fn open_settings(&self, page: SettingsPage) -> BoxFuture<'_, OpResult>;
     fn power(&self, action: Power) -> BoxFuture<'_, OpResult>;
     fn set_wifi(&self, enabled: bool) -> BoxFuture<'_, OpResult>;
     fn set_bluetooth(&self, enabled: bool) -> BoxFuture<'_, OpResult>;
@@ -43,7 +52,12 @@ pub struct LiveOps {
     pub root: PathBuf,
     pub system_bus: Option<Connection>,
     pub session_env: SessionEnv,
+    pub session_bus: Option<Connection>,
 }
+
+/// The Settings app's bus name and object path (GApplication).
+pub const SETTINGS_BUS_NAME: &str = "org.mados.Settings";
+pub const SETTINGS_PATH: &str = "/org/mados/Settings";
 
 impl LiveOps {
     pub async fn new() -> Self {
@@ -51,6 +65,25 @@ impl LiveOps {
             root: PathBuf::from("/"),
             system_bus: Connection::system().await.ok(),
             session_env: SessionEnv::from_process_env(),
+            session_bus: Connection::session().await.ok(),
+        }
+    }
+
+    /// Looks up the paired device `name` refers to; the error is the reply.
+    async fn paired_device(&self, name: &str) -> Result<bluetooth::BtDevice, String> {
+        let status = bluetooth::status(self.bus()?).await.map_err(|e| bluez_error(&e))?;
+        if status.adapter.is_none() {
+            return Err("No Bluetooth adapter found.".into());
+        }
+        match bluetooth::find_device(&status, name) {
+            DeviceMatch::Found(d) => Ok(d.clone()),
+            DeviceMatch::Ambiguous(names) => Err(format!(
+                "Several paired devices match \"{name}\": {}. Which one?",
+                names.join(", ")
+            )),
+            DeviceMatch::NotFound => Err(format!(
+                "No paired Bluetooth device matches \"{name}\". Pair it first in Settings → Bluetooth."
+            )),
         }
     }
 
@@ -86,6 +119,72 @@ impl SystemOps for LiveOps {
     fn diagnose(&self) -> BoxFuture<'_, OpResult> {
         let root = self.root.clone();
         Box::pin(async move { blocking::unblock(move || performance_report(&root)).await })
+    }
+
+    fn network_status(&self) -> BoxFuture<'_, OpResult> {
+        Box::pin(async move {
+            let st = mados_api::network::status(self.bus()?)
+                .await
+                .map_err(|e| format!("Cannot read the network status from NetworkManager: {e}"))?;
+            Ok(summarize_network(&st))
+        })
+    }
+
+    fn bluetooth_status(&self) -> BoxFuture<'_, OpResult> {
+        Box::pin(async move {
+            let st = bluetooth::status(self.bus()?).await.map_err(|e| bluez_error(&e))?;
+            Ok(summarize_bluetooth(&st))
+        })
+    }
+
+    fn connect_device<'a>(&'a self, name: &'a str) -> BoxFuture<'a, OpResult> {
+        Box::pin(async move {
+            let dev = self.paired_device(name).await?;
+            if dev.connected {
+                return Ok(format!("{} is already connected.", dev.name));
+            }
+            bluetooth::connect(self.bus()?, &dev.path)
+                .await
+                .map_err(|e| format!("Could not connect {}. {}", dev.name, bluez_error(&e)))?;
+            Ok(format!("Connected to {}.", dev.name))
+        })
+    }
+
+    fn disconnect_device<'a>(&'a self, name: &'a str) -> BoxFuture<'a, OpResult> {
+        Box::pin(async move {
+            let dev = self.paired_device(name).await?;
+            if !dev.connected {
+                return Ok(format!("{} is not connected.", dev.name));
+            }
+            bluetooth::disconnect(self.bus()?, &dev.path)
+                .await
+                .map_err(|e| format!("Could not disconnect {}. {}", dev.name, bluez_error(&e)))?;
+            Ok(format!("Disconnected {}. It stays paired.", dev.name))
+        })
+    }
+
+    fn open_settings(&self, page: SettingsPage) -> BoxFuture<'_, OpResult> {
+        Box::pin(async move {
+            let bus = self
+                .session_bus
+                .as_ref()
+                .ok_or_else(|| "session bus unavailable".to_string())?;
+            // No program is started from here: the bus starts Settings when it
+            // is not running (D-Bus activation), and the page name is one of
+            // a closed set.
+            let proxy = zbus::Proxy::new(bus, SETTINGS_BUS_NAME, SETTINGS_PATH, "org.freedesktop.Application")
+                .await
+                .map_err(|e| e.to_string())?;
+            let platform: HashMap<&str, zbus::zvariant::Value> = HashMap::new();
+            proxy
+                .call_method(
+                    "ActivateAction",
+                    &("show-page", vec![zbus::zvariant::Value::from(page.id())], platform),
+                )
+                .await
+                .map_err(|e| format!("Could not open Settings: {e}"))?;
+            Ok(format!("Opened Settings → {}.", page.title()))
+        })
     }
 
     fn power(&self, action: Power) -> BoxFuture<'_, OpResult> {
@@ -124,9 +223,7 @@ impl SystemOps for LiveOps {
             match mados_api::bluetooth::set_powered(self.bus()?, enabled).await {
                 Ok(true) => Ok(format!("Bluetooth turned {}.", on_off(enabled))),
                 Ok(false) => Err("No Bluetooth adapter found.".into()),
-                Err(zbus::Error::MethodError(name, _, _)) if name.as_str().ends_with("ServiceUnknown") => {
-                    Err("Bluetooth service is not running.".into())
-                }
+                Err(e) if is_service_unknown(&e) => Err("Bluetooth service is not running.".into()),
                 Err(e) => Err(format!("BlueZ refused: {e}")),
             }
         })
@@ -208,6 +305,93 @@ impl SystemOps for LiveOps {
             Err("The system service stopped before the update finished.".into())
         })
     }
+}
+
+/// The service is not on the bus. fdo proxies (ObjectManager, Properties)
+/// report it as an fdo error, plain method calls as a method error.
+fn is_service_unknown(e: &zbus::Error) -> bool {
+    match e {
+        zbus::Error::FDO(fdo) => matches!(**fdo, zbus::fdo::Error::ServiceUnknown(_)),
+        zbus::Error::MethodError(name, _, _) => name.as_str().ends_with("ServiceUnknown"),
+        _ => false,
+    }
+}
+
+/// Short user-facing text for BlueZ errors.
+fn bluez_error(e: &zbus::Error) -> String {
+    match e {
+        e if is_service_unknown(e) => "The Bluetooth service is not running.".into(),
+        zbus::Error::MethodError(name, _, _) if name.as_str() == "org.bluez.Error.NotReady" => {
+            "Bluetooth is off. Say \"turn Bluetooth on\" first.".into()
+        }
+        zbus::Error::MethodError(_, Some(msg), _) => msg.clone(),
+        other => other.to_string(),
+    }
+}
+
+pub fn summarize_network(st: &mados_api::network::NetworkStatus) -> String {
+    let mut parts = Vec::new();
+    if st.has_wifi_device() {
+        parts.push(match (st.wifi_hardware_enabled, st.wifi_enabled) {
+            (false, _) => "Wi-Fi is switched off by a hardware switch.".to_string(),
+            (true, enabled) => format!("Wi-Fi is {}.", on_off(enabled)),
+        });
+    } else {
+        parts.push("No Wi-Fi adapter found.".into());
+    }
+    let connected: Vec<String> = st
+        .devices
+        .iter()
+        .filter(|d| d.connected)
+        .map(|d| {
+            let how = if d.kind == "wifi" { "Wi-Fi" } else { "a wired network" };
+            match &d.connection {
+                Some(c) => format!("{how} \"{c}\""),
+                None => how.to_string(),
+            }
+        })
+        .collect();
+    if connected.is_empty() {
+        parts.push("Not connected to any network.".into());
+    } else {
+        parts.push(format!("Connected to {}.", connected.join(" and ")));
+        parts.push(match st.connectivity.as_str() {
+            "full" => "Internet access works.".to_string(),
+            "captive portal" => "The network wants a sign-in page before the internet works.".to_string(),
+            "none" | "limited" => "There is no internet access.".to_string(),
+            _ => "Internet access is unknown.".to_string(),
+        });
+    }
+    parts.join(" ")
+}
+
+pub fn summarize_bluetooth(st: &bluetooth::BluetoothStatus) -> String {
+    let Some(adapter) = &st.adapter else {
+        return "No Bluetooth adapter found.".into();
+    };
+    let mut msg = format!("Bluetooth is {}.", on_off(adapter.powered));
+    let connected: Vec<&str> = st
+        .devices
+        .iter()
+        .filter(|d| d.connected)
+        .map(|d| d.name.as_str())
+        .collect();
+    let idle: Vec<&str> = st
+        .devices
+        .iter()
+        .filter(|d| d.paired && !d.connected)
+        .map(|d| d.name.as_str())
+        .collect();
+    if !connected.is_empty() {
+        msg.push_str(&format!(" Connected: {}.", connected.join(", ")));
+    }
+    if !idle.is_empty() {
+        msg.push_str(&format!(" Paired, not connected: {}.", idle.join(", ")));
+    }
+    if st.devices.is_empty() {
+        msg.push_str(" No paired devices.");
+    }
+    msg
 }
 
 /// Short user-facing text for org.mados.System1 errors.

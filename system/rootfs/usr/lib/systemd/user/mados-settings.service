@@ -1,0 +1,15 @@
+[Unit]
+Description=Settings app, started on request (mados-settings)
+Documentation=https://github.com/MadGenius9/MadOs/blob/master/docs/architecture/ADR-003-mados-ai.md
+PartOf=graphical-session.target
+After=graphical-session.target
+
+[Service]
+# Started by D-Bus activation of org.mados.Settings, e.g. when the assistant
+# opens a Settings page. Launching from the app menu does not use this unit.
+# The app exits on its own when its window is closed.
+Type=dbus
+BusName=org.mados.Settings
+ExecStart=/usr/bin/mados-settings --gapplication-service
+SyslogIdentifier=mados-settings
+NoNewPrivileges=yes

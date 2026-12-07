@@ -14,6 +14,8 @@ pub enum Intent {
     SystemInfo,
     BatteryStatus,
     DiagnosePerformance,
+    NetworkStatus,
+    BluetoothStatus,
     PowerOff,
     Reboot,
     SetWifi {
@@ -33,8 +35,16 @@ pub enum Intent {
     },
     CheckUpdates,
     InstallUpdate,
+    /// Connect an already paired Bluetooth device.
     ConnectDevice {
         name: String,
+    },
+    DisconnectDevice {
+        name: String,
+    },
+    /// Show a page of the Settings app. The page is a closed set too.
+    OpenSettings {
+        page: SettingsPage,
     },
     FindFile {
         query: String,
@@ -49,6 +59,78 @@ pub enum Intent {
     RunCommand {
         command: String,
     },
+}
+
+/// Settings pages the assistant may open. The serialized names are the
+/// page names `mados-settings --page=` accepts.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SettingsPage {
+    About,
+    Network,
+    Bluetooth,
+    Display,
+    Sound,
+    Power,
+    Storage,
+    Users,
+    Apps,
+    Updates,
+    Assistant,
+    Privacy,
+}
+
+impl SettingsPage {
+    pub const ALL: [SettingsPage; 12] = [
+        Self::About,
+        Self::Network,
+        Self::Bluetooth,
+        Self::Display,
+        Self::Sound,
+        Self::Power,
+        Self::Storage,
+        Self::Users,
+        Self::Apps,
+        Self::Updates,
+        Self::Assistant,
+        Self::Privacy,
+    ];
+
+    /// Page name in mados-settings (its `gtk::Stack` child name).
+    pub fn id(self) -> &'static str {
+        match self {
+            Self::About => "about",
+            Self::Network => "network",
+            Self::Bluetooth => "bluetooth",
+            Self::Display => "display",
+            Self::Sound => "sound",
+            Self::Power => "power",
+            Self::Storage => "storage",
+            Self::Users => "users",
+            Self::Apps => "apps",
+            Self::Updates => "updates",
+            Self::Assistant => "assistant",
+            Self::Privacy => "privacy",
+        }
+    }
+
+    /// Title as shown in the Settings sidebar.
+    pub fn title(self) -> &'static str {
+        match self {
+            Self::About => "About",
+            Self::Network => "Network & Wi-Fi",
+            Self::Bluetooth => "Bluetooth",
+            Self::Display => "Display",
+            Self::Sound => "Sound",
+            Self::Power => "Power",
+            Self::Storage => "Storage",
+            Self::Users => "Users",
+            Self::Apps => "Applications",
+            Self::Updates => "Updates",
+            Self::Assistant => "Assistant",
+            Self::Privacy => "Privacy",
+        }
+    }
 }
 
 impl Intent {
@@ -84,9 +166,10 @@ impl Intent {
         match self {
             Intent::SetBrightness { percent } if *percent > 100 => Err("brightness must be 0-100".into()),
             Intent::SetVolume { percent } if *percent > 100 => Err("volume must be 0-100".into()),
-            Intent::ConnectDevice { name } | Intent::OpenApp { name } | Intent::InstallApp { name } => {
-                check(name, "name")
-            }
+            Intent::ConnectDevice { name }
+            | Intent::DisconnectDevice { name }
+            | Intent::OpenApp { name }
+            | Intent::InstallApp { name } => check(name, "name"),
             Intent::FindFile { query } => check(query, "query"),
             _ => Ok(()),
         }

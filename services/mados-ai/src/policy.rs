@@ -43,6 +43,8 @@ pub fn capability(intent: &Intent) -> Capability {
         Intent::SystemInfo => ("system.info", ReadOnly, true),
         Intent::BatteryStatus => ("power.battery", ReadOnly, true),
         Intent::DiagnosePerformance => ("system.diagnose", ReadOnly, true),
+        Intent::NetworkStatus => ("network.status", ReadOnly, true),
+        Intent::BluetoothStatus => ("bluetooth.status", ReadOnly, true),
         Intent::PowerOff => ("power.off", Privileged, true),
         Intent::Reboot => ("power.reboot", Privileged, true),
         Intent::SetWifi { .. } => ("network.wifi.set", Settings, true),
@@ -54,7 +56,11 @@ pub fn capability(intent: &Intent) -> Capability {
         Intent::CheckUpdates => ("updates.check", ReadOnly, true),
         // Admin authentication again in mados-daemon (polkit updates.apply).
         Intent::InstallUpdate => ("updates.install", Privileged, true),
-        Intent::ConnectDevice { .. } => ("bluetooth.connect", Settings, false),
+        Intent::ConnectDevice { .. } => ("bluetooth.connect", Settings, true),
+        Intent::DisconnectDevice { .. } => ("bluetooth.disconnect", Settings, true),
+        // Shows a window and changes nothing, like the user clicking the
+        // launcher; the page itself asks before any change.
+        Intent::OpenSettings { .. } => ("settings.open", ReadOnly, true),
         Intent::FindFile { .. } => ("files.search", ReadOnly, false),
         Intent::OpenApp { .. } => ("apps.open", Settings, false),
         Intent::InstallApp { .. } => ("apps.install", Privileged, false),
@@ -76,6 +82,7 @@ pub fn decide(intent: &Intent) -> Decision {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::intent::SettingsPage;
 
     #[test]
     fn policy_table() {
@@ -85,6 +92,18 @@ mod tests {
         assert_eq!(decide(&Intent::InstallApp { name: "x".into() }), Decision::Unsupported);
         assert_eq!(decide(&Intent::RunCommand { command: "ls".into() }), Decision::Deny);
         assert_eq!(decide(&Intent::InstallUpdate), Decision::Confirm);
+        assert_eq!(decide(&Intent::NetworkStatus), Decision::Execute);
+        assert_eq!(decide(&Intent::ConnectDevice { name: "x".into() }), Decision::Confirm);
+        assert_eq!(
+            decide(&Intent::DisconnectDevice { name: "x".into() }),
+            Decision::Confirm
+        );
+        assert_eq!(
+            decide(&Intent::OpenSettings {
+                page: SettingsPage::Network
+            }),
+            Decision::Execute
+        );
     }
 
     #[test]
@@ -93,6 +112,8 @@ mod tests {
             Intent::SystemInfo,
             Intent::BatteryStatus,
             Intent::DiagnosePerformance,
+            Intent::NetworkStatus,
+            Intent::BluetoothStatus,
             Intent::PowerOff,
             Intent::Reboot,
             Intent::SetWifi { enabled: true },
@@ -103,6 +124,10 @@ mod tests {
             Intent::CheckUpdates,
             Intent::InstallUpdate,
             Intent::ConnectDevice { name: "x".into() },
+            Intent::DisconnectDevice { name: "x".into() },
+            Intent::OpenSettings {
+                page: SettingsPage::Privacy,
+            },
             Intent::FindFile { query: "x".into() },
             Intent::OpenApp { name: "x".into() },
             Intent::InstallApp { name: "x".into() },
