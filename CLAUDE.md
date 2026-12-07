@@ -30,9 +30,8 @@ qcow2 and the ISO; both the qcow2 and a system installed unattended from the
 ISO (OEMDRV kickstart) pass the full smoke test: no failed units, SELinux
 enforcing, autologin of the dev user `mados` into Wayland Plasma, apps,
 audio, MadOS first-run window (KDE's Welcome Center is off), MadOS defaults,
-services, network, reboot, shutdown. An interactive (text UI) install
-completes (run #36) but its result fails the smoke test (btrfs default:
-systemd-remount-fs fails; no autologin). Real hardware (M8) is untested.
+services, network, reboot, shutdown. An interactive install through the
+text UI passes the same smoke test (run #45). Real hardware (M8) is untested.
 
 Lessons that are easy to break again:
 - Fedora 44 KDE uses Plasma Login Manager, not SDDM: configure it in
@@ -44,6 +43,10 @@ Lessons that are easy to break again:
   account files (`.pwd.lock`, `shadow`, `gshadow`) mislabelled; systemd-tmpfiles
   may not relabel to `shadow_t`, so `mados-account-labels.service` runs
   restorecon (ADR-006, the one unit without `NoNewPrivileges`).
+- The installer defaults to plain XFS with only `/` (`/etc/anaconda/conf.d`):
+  Fedora's btrfs default broke systemd-remount-fs and a `/home` partition
+  cannot mount on bootc (/home -> var/home). Anaconda's output on serial
+  goes through the journal (prompt lines held back; anaconda_tui.py).
 - The boot report prints SELinux denials as `MADOS_AVC`; smoke markers are
   matched as complete lines.
 
