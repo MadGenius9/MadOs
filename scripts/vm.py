@@ -84,11 +84,18 @@ class VmConfig:
     accel: str = "auto"  # auto | kvm | tcg
     audio: str = "auto"  # auto | none | pa | pipewire
     serial_to_stdio: bool = False
+    # Also accept serial input on a Unix socket (serial_sock); output is
+    # still logged to serial_log. Used to drive the installer's text UI.
+    serial_socket: bool = False
     extra: list[str] = field(default_factory=list)
 
     @property
     def serial_log(self) -> Path:
         return self.workdir / "serial.log"
+
+    @property
+    def serial_sock(self) -> Path:
+        return self.workdir / "serial.sock"
 
     @property
     def qmp_sock(self) -> Path:
@@ -165,7 +172,7 @@ def build_command(cfg: VmConfig) -> list[str]:
     if accel == "tcg":
         log("KVM unavailable: using software emulation (TCG); boot will be slow")
 
-    for sock in (cfg.qmp_sock, cfg.qga_sock):
+    for sock in (cfg.qmp_sock, cfg.qga_sock, cfg.serial_sock):
         if sock.exists():
             sock.unlink()
 
@@ -192,7 +199,13 @@ def build_command(cfg: VmConfig) -> list[str]:
         cmd += ["-display", "none", "-device", "virtio-vga"]
     else:
         cmd += ["-device", "virtio-vga", "-display", "gtk" if os.environ.get("DISPLAY") or os.environ.get("WAYLAND_DISPLAY") else "none"]
-    cmd += ["-serial", "mon:stdio" if cfg.serial_to_stdio else f"file:{cfg.serial_log}"]
+    if cfg.serial_socket:
+        cmd += [
+            "-chardev", f"socket,id=ser0,path={cfg.serial_sock},server=on,wait=off,logfile={cfg.serial_log}",
+            "-serial", "chardev:ser0",
+        ]
+    else:
+        cmd += ["-serial", "mon:stdio" if cfg.serial_to_stdio else f"file:{cfg.serial_log}"]
     cmd += prepare_disks(cfg)
     if cfg.kernel:
         cmd += ["-kernel", str(cfg.kernel)]

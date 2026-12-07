@@ -161,6 +161,15 @@ def unit_parser(path: Path) -> configparser.ConfigParser:
     return cp
 
 
+# Units that must run without NoNewPrivileges, and why (each needs an ADR and
+# a note in docs/security.md).
+NNP_EXCEPTIONS = {
+    "mados-account-labels.service": "restorecon must transition to setfiles_t; ADR-006",
+}
+# Programs from the Fedora base image that MadOS units may run.
+BASE_OS_PROGRAMS = {"/usr/bin/restorecon"}
+
+
 def validate_units(tree: Path) -> None:
     units = sorted(tree.glob("usr/lib/systemd/system/*.service")) + sorted(tree.glob("usr/lib/systemd/user/*.service"))
     check(len(units) >= 3, "expected at least 3 MadOS units")
@@ -171,12 +180,16 @@ def validate_units(tree: Path) -> None:
         check(bool(cp.get("Unit", "Description", fallback="")), f"{rel}: Description missing")
         exe = cp.get("Service", "ExecStart", fallback="").split()
         check(bool(exe) and exe[0].startswith("/"), f"{rel}: ExecStart must use an absolute path")
-        check(cp.get("Service", "NoNewPrivileges", fallback="") == "yes", f"{rel}: NoNewPrivileges=yes required")
+        if u.name in NNP_EXCEPTIONS:
+            check(cp.get("Service", "NoNewPrivileges", fallback="") == "no",
+                  f"{rel}: must say NoNewPrivileges=no explicitly ({NNP_EXCEPTIONS[u.name]})")
+        else:
+            check(cp.get("Service", "NoNewPrivileges", fallback="") == "yes", f"{rel}: NoNewPrivileges=yes required")
         check(bool(cp.get("Service", "SyslogIdentifier", fallback="")), f"{rel}: SyslogIdentifier required (journald)")
         if "boot-report" in u.name:
             check(cp.get("Service", "ProtectHome", fallback="") != "yes",
                   f"{rel}: ProtectHome=yes hides /run/user, where the session check report lives")
-        if exe and tree != ROOT / "system/rootfs":
+        if exe and tree != ROOT / "system/rootfs" and exe[0] not in BASE_OS_PROGRAMS:
             check((tree / exe[0].lstrip("/")).exists(), f"{rel}: ExecStart binary {exe[0]} not staged")
     if tree != ROOT / "system/rootfs" and shutil.which("systemd-analyze"):
         # --root resolves ExecStart and unit references inside the staged tree.
@@ -240,9 +253,24 @@ def validate_staging(tree: Path) -> None:
             check(True, "")
         except json.JSONDecodeError as e:
             check(False, f"{j.relative_to(tree)}: {e}")
-    labels = tree / "usr/lib/tmpfiles.d/mados-etc-labels.conf"
-    check(labels.exists() and "z /etc/.pwd.lock" in labels.read_text(),
-          "image must restore account-database labels at boot (Anaconda leaves /etc/.pwd.lock as etc_t)")
+    # Anaconda leaves account-database files labelled etc_t (CI runs #15, #19);
+    # systemd-tmpfiles may not relabel shadow/gshadow, restorecon may (ADR-006).
+    labels = tree / "usr/lib/systemd/system/mados-account-labels.service"
+    check(labels.exists(), "image must restore account-database labels at boot (mados-account-labels.service)")
+    if labels.exists():
+        cp = unit_parser(labels)
+        exe = cp.get("Service", "ExecStart", fallback="").split()
+        check(exe[:1] == ["/usr/bin/restorecon"], "mados-account-labels must run /usr/bin/restorecon")
+        for path in ("/etc/.pwd.lock", "/etc/passwd", "/etc/group", "/etc/shadow", "/etc/gshadow"):
+            check(path in exe, f"mados-account-labels must relabel {path}")
+        check("-i" in exe, "mados-account-labels: restorecon -i (skip missing files) required")
+        before = cp.get("Unit", "Before", fallback="").split()
+        check("systemd-tmpfiles-setup.service" in before and "sysinit.target" in before,
+              "mados-account-labels must run before systemd-tmpfiles-setup.service and sysinit.target")
+        preset = (tree / "usr/lib/systemd/system-preset/50-mados.preset").read_text()
+        check("enable mados-account-labels.service" in preset, "mados-account-labels.service must be enabled by preset")
+    check(not (tree / "usr/lib/tmpfiles.d/mados-etc-labels.conf").exists(),
+          "mados-etc-labels.conf was replaced by mados-account-labels.service")
     kded = tree / "usr/share/mados/xdg/kded5rc"
     check(kded.exists() and "[Module-kded_plasma_welcome]\nautoload=false" in kded.read_text(),
           "KDE Welcome Center autostart must be off (MadOS first-run window replaces it)")

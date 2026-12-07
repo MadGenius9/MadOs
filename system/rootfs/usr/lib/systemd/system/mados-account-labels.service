@@ -1,0 +1,28 @@
+[Unit]
+Description=Restore SELinux labels of the account database (mados-account-labels)
+Documentation=https://github.com/MadGenius9/MadOs/blob/master/docs/architecture/ADR-006-account-labels.md
+# Anaconda leaves files it writes while creating the first user labelled
+# etc_t (CI runs #15 and #19). With SELinux enforcing a mislabelled
+# /etc/.pwd.lock made rpm-ostreed.service fail, and systemd-tmpfiles may not
+# relabel shadow/gshadow to shadow_t (relabelto denied). restorecon started
+# by systemd runs as setfiles_t, which may. A no-op when labels are right.
+DefaultDependencies=no
+ConditionSecurity=selinux
+After=local-fs.target
+Before=sysinit.target systemd-tmpfiles-setup.service shutdown.target
+Conflicts=shutdown.target
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+# -i: skip files that do not exist; -v: log each file relabelled.
+ExecStart=/usr/bin/restorecon -i -v /etc/.pwd.lock /etc/passwd /etc/passwd- /etc/group /etc/group- /etc/shadow /etc/shadow- /etc/gshadow /etc/gshadow-
+SyslogIdentifier=mados-account-labels
+# NoNewPrivileges=yes would block the transition into setfiles_t (Fedora's
+# policy has no nnp_transition for it), so it stays off here, along with
+# settings that imply it. ADR-006 and docs/security.md record this.
+NoNewPrivileges=no
+PrivateNetwork=yes
+
+[Install]
+WantedBy=sysinit.target

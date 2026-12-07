@@ -7,6 +7,8 @@ Boots an image in QEMU (UEFI) and checks, in order:
                 mados-boot-report.service after graphical.target)
   2. units      no failed systemd units (from the marker's failed= field)
      selinux    SELinux is enforcing (from the marker's selinux= field)
+     labels     account database files (passwd, shadow, ...) carry the SELinux
+                types the policy expects (the marker's labels= field)
   3. session    MADOS_SESSION_OK: an active Wayland/X11 user session of the
                 development user (--expect-user)
      apps       MADOS_APPS (dev images): terminal, file manager, browser and
@@ -202,6 +204,13 @@ def run(ns: argparse.Namespace) -> int:
             report.add("selinux", "pass" if selinux == "enforcing" else "fail",
                        f"selinux={selinux} denials={len(avcs)}{'+' if len(avcs) >= 8 else ''}"
                        + "".join(f"\n         {a[:200]}" for a in avcs))
+        # SELinux types of the account database (passwd, group, shadow, ...);
+        # Anaconda installs left some as etc_t (CI runs #15, #19).
+        labels = boot.get("labels")
+        if labels is None or labels == "n/a":
+            report.add("labels", "skip", "image predates the label check" if labels is None else "SELinux disabled")
+        else:
+            report.add("labels", "pass" if labels == "ok" else "fail", f"labels={labels}")
         boot_end = m.end()
 
         # 3. graphical session

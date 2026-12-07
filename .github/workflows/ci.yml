@@ -155,13 +155,22 @@ jobs:
           rm -f out/*.qcow2
           make iso-test
 
+      # No kickstart: the ISO's interactive defaults apply and the test answers
+      # the installer's text UI over the serial console, as a person would.
+      - name: Install from the ISO through the installer UI (experimental)
+        if: ${{ !cancelled() && steps.iso.outcome == 'success' }}
+        run: |
+          rm -f out/*.qcow2 out/iso-install/*.qcow2
+          make iso-test-interactive
+
       - name: ISO install highlights
         if: always() && github.event_name == 'workflow_dispatch' && inputs.build_iso
         run: |
-          for f in out/iso-install/serial.log out/iso-install/boot/serial.log; do
+          for f in out/iso-install/serial.log out/iso-install/boot/serial.log \
+                   out/iso-install-interactive/serial.log out/iso-install-interactive/boot/serial.log; do
             [ -f "$f" ] || continue
             echo "--- $f"
-            grep -a -E "MADOS_|anaconda|Installing|Traceback|error|Error|Welcome to" "$f" | cut -c1-200 | tail -60 || true
+            grep -a -E "MADOS_|anaconda|Installing|Traceback|error|Error|Welcome to|restorecon|Relabeled" "$f" | cut -c1-200 | tail -60 || true
           done
           shot=$(ls out/iso-install/boot/screen.* 2>/dev/null | head -n 1)
           if [ -n "$shot" ] && command -v convert >/dev/null; then
@@ -184,6 +193,13 @@ jobs:
             cp out/iso-install/serial.log results/iso-install/install-serial.log 2>/dev/null || true
             cp out/iso-install/boot/serial.log results/iso-install/boot-serial.log 2>/dev/null || true
             cp out/iso-install/boot/report.json out/iso-install/boot/screen.* results/iso-install/ 2>/dev/null || true
+          fi
+          if [ -d out/iso-install-interactive ]; then
+            mkdir -p results/iso-install-interactive
+            cp out/iso-install-interactive/serial.log results/iso-install-interactive/install-serial.log 2>/dev/null || true
+            cp out/iso-install-interactive/boot/serial.log results/iso-install-interactive/boot-serial.log 2>/dev/null || true
+            cp out/iso-install-interactive/boot/report.json out/iso-install-interactive/boot/screen.* \
+               results/iso-install-interactive/ 2>/dev/null || true
           fi
           ls -la results
 

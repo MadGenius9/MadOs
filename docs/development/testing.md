@@ -22,6 +22,9 @@ copy-on-write overlay) and checks:
 2. **units** — `systemctl is-system-running --wait` state and the list of
    failed units carried in the marker; any failed unit fails the test.
    - **selinux** — the marker's `selinux=` field must be `enforcing`.
+   - **labels** — the marker's `labels=` field must be `ok`: `/etc/passwd`,
+     `group`, `shadow`, `gshadow` and `.pwd.lock` carry the SELinux types
+     the policy expects (otherwise it lists `file:type` pairs).
 3. **session** — `MADOS_SESSION_OK`: logind reports an active Wayland/X11 user
    session owned by the development user `mados` (`--expect-user`; dev images
    autologin through Plasma Login Manager). A session of any other user —
@@ -67,7 +70,7 @@ Marker format (contract between `apps/madosctl/src/boot_report.rs` and the
 harness):
 
 ```
-MADOS_BOOT_OK version=0.1.0-dev build=<id> kernel=<release> selinux=enforcing state=running failed=none
+MADOS_BOOT_OK version=0.1.0-dev build=<id> kernel=<release> selinux=enforcing labels=ok state=running failed=none
 MADOS_SESSION_OK type=wayland class=user desktop=KDE user=mados
 MADOS_SESSION_NONE reason=timeout
 MADOS_APPS terminal=ok files=ok browser=ok settings=ok audio=ok daemon=ok bootc=ok assistant=ok first_run=running kde_welcome=absent defaults=ok
@@ -85,6 +88,18 @@ MadOS image embedded in the ISO onto a scratch disk in `out/iso-install/`
 and powers off; the installed disk is then booted through the regular smoke
 test. Runs in CI on manual runs with `build_iso`. The shipped ISO contains
 no unattended path: without an OEMDRV volume, Anaconda is interactive.
+
+`make iso-test-interactive` (`iso_install.py --interactive`) tests that
+interactive path: no kickstart, so the ISO's own `interactive-defaults.ks`
+applies (bootc payload, boot to the desktop), and
+`tests/smoke/anaconda_tui.py` answers Anaconda's text UI over the serial
+console (a Unix socket; output is still logged to `serial.log`): whole disk,
+user `mados` as administrator with a random per-run password, root locked,
+then "begin installation". It refuses screens it does not recognise and
+prints the last screen, so a changed installer UI fails clearly instead of
+hanging. Its screen logic is checked by `anaconda_tui.py --self-test` (part
+of `make test-harness`) against sample screens. Work directory:
+`out/iso-install-interactive/`. Also runs in CI with `build_iso`.
 
 ## Not yet automated
 

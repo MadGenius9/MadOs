@@ -40,7 +40,9 @@ Lessons that are easy to break again:
 - Anaconda picks multi-user.target for text installs (`xconfig --startxonboot`),
   copies a `selinux=` boot option to the installed system (never boot the
   installer with `selinux=0`; it uses `enforcing=0`), and leaves
-  `/etc/.pwd.lock` mislabelled (`usr/lib/tmpfiles.d/mados-etc-labels.conf`).
+  account files (`.pwd.lock`, `shadow`, `gshadow`) mislabelled; systemd-tmpfiles
+  may not relabel to `shadow_t`, so `mados-account-labels.service` runs
+  restorecon (ADR-006, the one unit without `NoNewPrivileges`).
 - The boot report prints SELinux denials as `MADOS_AVC`; smoke markers are
   matched as complete lines.
 

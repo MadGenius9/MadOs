@@ -4,7 +4,8 @@
 //! single-line machine-readable markers to stdout, which the unit routes to
 //! the journal and the console (the serial port in test VMs):
 //!
-//!   MADOS_BOOT_OK version=… build=… kernel=… selinux=enforcing|permissive|disabled state=running|degraded failed=…
+//!   MADOS_BOOT_OK version=… build=… kernel=… selinux=enforcing|permissive|disabled labels=ok|n/a|FILE:TYPE,…
+//!                 state=running|degraded failed=…        (one line)
 //!   MADOS_SESSION_OK type=wayland class=user desktop=… user=…   (or MADOS_SESSION_NONE)
 //!   MADOS_APPS terminal=ok files=ok browser=ok settings=ok audio=ok
 //!                                                        (dev images only; relayed
@@ -22,6 +23,17 @@ use std::time::{Duration, Instant};
 
 const SYSTEMCTL: &str = "/usr/bin/systemctl";
 const JOURNALCTL: &str = "/usr/bin/journalctl";
+const STAT: &str = "/usr/bin/stat";
+/// Account database files and the SELinux type Fedora's policy gives them
+/// (file_contexts). Anaconda once left some as etc_t (CI runs #15, #19);
+/// mados-account-labels.service restores them at boot.
+const ACCOUNT_LABELS: &[(&str, &str)] = &[
+    ("/etc/passwd", "passwd_file_t"),
+    ("/etc/group", "passwd_file_t"),
+    ("/etc/shadow", "shadow_t"),
+    ("/etc/gshadow", "shadow_t"),
+    ("/etc/.pwd.lock", "passwd_file_t"),
+];
 /// Present only in development images (system/variants/dev).
 const SESSION_CHECK_UNIT: &str = "/usr/lib/systemd/user/mados-session-check.service";
 /// The session check may take up to 4 apps x 90 s plus 30 s for audio;
@@ -82,8 +94,20 @@ pub fn run(args: &[&str]) -> i32 {
     }
     let kernel = std::fs::read_to_string("/proc/sys/kernel/osrelease").unwrap_or_default();
     let selinux = selinux_mode(std::fs::read_to_string("/sys/fs/selinux/enforce").ok().as_deref());
+    let labels = if selinux == "disabled" {
+        "n/a".to_string()
+    } else {
+        // `stat` skips (and complains on stderr about) files that do not exist.
+        let out = Command::new(STAT)
+            .arg("--printf=%n %C\\n")
+            .args(ACCOUNT_LABELS.iter().map(|(path, _)| path))
+            .output()
+            .map(|o| String::from_utf8_lossy(&o.stdout).into_owned())
+            .unwrap_or_default();
+        label_summary(&out)
+    };
     println!(
-        "MADOS_BOOT_OK version={} build={build} kernel={} selinux={selinux} state={state} failed={}",
+        "MADOS_BOOT_OK version={} build={build} kernel={} selinux={selinux} labels={labels} state={state} failed={}",
         product.version.full(),
         kernel.trim(),
         if failed.is_empty() { "none" } else { &failed }
@@ -121,6 +145,34 @@ pub fn selinux_mode(enforce: Option<&str>) -> &'static str {
         Some("0") => "permissive",
         Some(_) => "unknown",
         None => "disabled",
+    }
+}
+
+/// `ok` when every account database file listed in `stat --printf='%n %C\n'`
+/// output has its expected SELinux type, else `NAME:TYPE,…` for those that
+/// do not (`unknown` when `stat` printed nothing at all).
+pub fn label_summary(stat_output: &str) -> String {
+    let mut seen = 0;
+    let mut bad = Vec::new();
+    for line in stat_output.lines() {
+        let Some((path, context)) = line.split_once(' ') else {
+            continue;
+        };
+        let Some((_, expected)) = ACCOUNT_LABELS.iter().find(|(p, _)| *p == path) else {
+            continue;
+        };
+        seen += 1;
+        // user:role:type:level; `?` when the file has no label.
+        let actual = context.split(':').nth(2).unwrap_or("unlabeled");
+        if actual != *expected {
+            let name = path.rsplit('/').next().unwrap_or(path);
+            bad.push(format!("{name}:{actual}"));
+        }
+    }
+    match (seen, bad.is_empty()) {
+        (0, _) => "unknown".into(),
+        (_, true) => "ok".into(),
+        _ => bad.join(","),
     }
 }
 
@@ -203,5 +255,28 @@ mod tests {
         assert_eq!(super::selinux_mode(Some("1\n")), "enforcing");
         assert_eq!(super::selinux_mode(Some("0")), "permissive");
         assert_eq!(super::selinux_mode(None), "disabled");
+    }
+
+    #[test]
+    fn label_summaries() {
+        let good = "/etc/passwd system_u:object_r:passwd_file_t:s0\n\
+                    /etc/group system_u:object_r:passwd_file_t:s0\n\
+                    /etc/shadow system_u:object_r:shadow_t:s0\n\
+                    /etc/gshadow system_u:object_r:shadow_t:s0\n";
+        assert_eq!(super::label_summary(good), "ok");
+        // What an Anaconda install left behind (CI run #19).
+        let bad = "/etc/passwd system_u:object_r:passwd_file_t:s0\n\
+                   /etc/shadow system_u:object_r:etc_t:s0\n\
+                   /etc/gshadow system_u:object_r:etc_t:s0\n\
+                   /etc/.pwd.lock ?\n";
+        assert_eq!(
+            super::label_summary(bad),
+            "shadow:etc_t,gshadow:etc_t,.pwd.lock:unlabeled"
+        );
+        assert_eq!(super::label_summary(""), "unknown");
+        assert_eq!(
+            super::label_summary("/etc/hostname system_u:object_r:etc_t:s0\n"),
+            "unknown"
+        );
     }
 }

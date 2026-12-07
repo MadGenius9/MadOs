@@ -69,17 +69,23 @@ instead, but Anaconda carries a `selinux=` boot option over to the installed
 system: CI run #13 installed a system with SELinux **disabled**, which the
 smoke test caught. Never use `selinux=0` on the installer command line
 (`tests/config/validate.py` enforces this). Anaconda leaves `/etc/.pwd.lock` labelled
-`etc_t` instead of `shadow_t` when it creates the first user; with SELinux
+`etc_t` instead of `passwd_file_t` when it creates the first user; with SELinux
 enforcing that made `rpm-ostreed.service` fail (CI run #15 AVC: `denied {
-write } name=".pwd.lock" scontext=init_t tcontext=etc_t`). The image restores
-the account database's labels at every boot with `systemd-tmpfiles` `z`
-rules (`system/rootfs/usr/lib/tmpfiles.d/mados-etc-labels.conf`) instead of
-weakening the policy. CI run #19 verified the result: the installed system boots with
-SELinux enforcing and no failed units. Known leftover: on the installed
-system `systemd-tmpfiles` is itself denied relabelling `shadow` and
-`gshadow` (`relabelto`), so those two keep the labels Anaconda gave them; no
-failure has been observed, and the proper fix belongs at install time. The
-boot report prints this boot's SELinux denials
+write } name=".pwd.lock" scontext=init_t tcontext=etc_t`). A
+`systemd-tmpfiles` rule fixed that (run #19), but tmpfiles is denied
+relabelling `shadow` and `gshadow` to `shadow_t`. Instead of weakening the
+policy, `mados-account-labels.service` now runs `restorecon` on the account
+database at every boot ([ADR-006](architecture/ADR-006-account-labels.md)).
+
+> **Hardening exception:** `mados-account-labels.service` runs **without
+> `NoNewPrivileges=yes`**, because that would block restorecon's transition
+> into `setfiles_t` (Fedora's policy has no `nnp_transition` for it). It runs
+> one fixed program (`/usr/bin/restorecon`) with fixed arguments, has no
+> network (`PrivateNetwork=yes`), and only restores labels the installed
+> policy defines. Validation allows this for that unit only.
+
+The boot report includes the account files' SELinux types (`labels=`) and
+the smoke test fails on a wrong one. The boot report also prints this boot's SELinux denials
 (`MADOS_AVC`); denials seen on unmodified Fedora components (e.g. `tuned`
 calling `chcon`, `toolbox` `nnp_transition`) are left to upstream. Revisit (enforcing installer
 environment) when the ISO path matures.
