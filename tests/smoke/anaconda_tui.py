@@ -20,6 +20,9 @@ import time
 from dataclasses import dataclass, field
 from pathlib import Path
 
+# Cursor positioning (a terminal multiplexer redrawing the screen) starts a
+# new line; other escape sequences are dropped.
+CURSOR_RE = re.compile(r"\x1b\[[0-9;]*[Hf]")
 ANSI_RE = re.compile(r"\x1b(?:\[[0-?]*[ -/]*[@-~]|\][^\x07\x1b]*(?:\x07|\x1b\\)?|[@-Z\\-_])")
 # simpleline (Anaconda's TUI) separates screens with a row of '='.
 SEPARATOR_RE = re.compile(r"^={20,}[ \t]*$", re.M)
@@ -36,7 +39,7 @@ class UiError(Exception):
 
 
 def clean(text: str) -> str:
-    return ANSI_RE.sub("", text).replace("\r", "")
+    return ANSI_RE.sub("", CURSOR_RE.sub("\n", text)).replace("\r", "")
 
 
 def last_screen(text: str) -> str:
@@ -324,9 +327,22 @@ Please make a selection from the above ['c' to continue, 'q' to quit, 'r' to
 refresh]: """
 
 
+RDP = (
+    "\x1b[1;1H================================================================================"
+    "\x1b[2;1HText mode provides a limited set of installation options. It does not offer"
+    "\x1b[3;1Hcustom partitioning for full control over the disk layout. Would you like to use"
+    "\x1b[4;1Hremote graphical access via the RDP protocol instead?"
+    "\x1b[6;1H1) Use graphical mode via Remote Desktop Protocol"
+    "\x1b[7;1H2) Use text mode"
+    "\x1b[9;1HPlease make a selection from the above ['c' to continue, 'q' to quit, 'r' to"
+    "\x1b[10;1Hrefresh]: "
+)
+
+
 def self_test() -> int:
     d = Driver(user="mados", password="pw-Strong-123!x")
     steps = [
+        (RDP, "2"),
         (HUB.replace("(Automatic partitioning", "(Processing..."), "r"),
         (HUB, "6"),  # user first
         (USER_EMPTY, "1"),
