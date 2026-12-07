@@ -186,6 +186,11 @@ def main(argv: list[str]) -> int:
             print(f"[FAIL] install: not finished after {ns.install_timeout}s (see {cfg.serial_log})")
             return 1
     serial = cfg.serial_log.read_text(errors="replace") if cfg.serial_log.exists() else ""
+    # Only errors up to the end of the installation count: when the
+    # interactive installer quits it is stopped for the reboot and prints a
+    # harmless "Exception ignored in atexit callback ... SystemExit: 1"
+    # traceback (CI run #34).
+    serial = serial.split("Installation complete. Press ENTER to quit")[0]
     failed = re.search(r"(Traceback|An unknown error has occur|kickstart.*error|The following error occurred)", serial, re.I)
     if rc != 0 or failed:
         detail = failed.group(0) if failed else f"qemu exit {rc}"
