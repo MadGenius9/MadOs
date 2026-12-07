@@ -99,6 +99,10 @@ def validate_containerfile() -> None:
     # otherwise; the installed system must boot to the desktop (CI run #12).
     installer = (ROOT / "image/installer/Containerfile").read_text()
     check("xconfig --startxonboot" in installer, "installer interactive-defaults.ks must set xconfig --startxonboot")
+    # Fedora's profile defaults the interactive installer to btrfs, where
+    # systemd-remount-fs.service failed on the installed system (CI run #36).
+    check("default_scheme = PLAIN" in installer and "conf.d" in installer,
+          "installer must default automatic partitioning to plain partitions (anaconda conf.d)")
     test_ks = (ROOT / "tests/smoke/iso_install.py").read_text()
     # Anaconda copies a selinux= boot option to the installed system (CI run #13).
     for name, text in (("image/installer/Containerfile", installer), ("tests/smoke/iso_install.py", test_ks)):
