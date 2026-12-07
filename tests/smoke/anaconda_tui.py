@@ -24,13 +24,22 @@ from pathlib import Path
 # new line; other escape sequences are dropped.
 CURSOR_RE = re.compile(r"\x1b\[[0-9;]*[Hf]")
 ANSI_RE = re.compile(r"\x1b(?:\[[0-?]*[ -/]*[@-~]|\][^\x07\x1b]*(?:\x07|\x1b\\)?|[@-Z\\-_])")
-# simpleline (Anaconda's TUI) separates screens with a row of '='.
-SEPARATOR_RE = re.compile(r"^={20,}[ \t]*$", re.M)
+# With inst.notmux, Anaconda's output reaches the console through the
+# journal: each line carries "[  35.02] anaconda[1971]: ", and a line is only
+# shown once it is complete, so a prompt's last line ("'r' to refresh]: ")
+# appears in front of the next screen, and a one-line prompt ("Enter a new
+# value ...: ") not at all (CI run #32).
+JOURNAL_RE = re.compile(r"^\[\s*\d+\.\d+\] [^\s\[]+\[\d+\]: ", re.M)
+# simpleline (Anaconda's TUI) separates screens with a row of '=' (possibly
+# after the held-back end of the previous prompt).
+SEPARATOR_RE = re.compile(r"^.*?={20,}[ \t]*$", re.M)
 # "3) [x] Installation Destination" (two may share a line, in columns)
 CHECK_RE = re.compile(r"(\d+)\) \[(.)\] (\S.*?)(?=\s{2,}|\s*$)", re.M)
 # "5) Password" (no check box)
 OPTION_RE = re.compile(r"(\d+)\) (?!\[)(\S.*?)(?=\s{2,}|\s*$)", re.M)
-FINISHED_RE = re.compile(r"Installation complete\.\s+Press ENTER to quit", re.I)
+FINISHED_RE = re.compile(r"Installation complete", re.I)
+# Text that shows a screen is waiting for input (its prompt line may be held back).
+WAITING_RE = re.compile(r"Please make a selection|Password|Enter a new value|Use text mode|'yes' or 'no'")
 FAILED_RE = re.compile(r"Traceback \(most recent|An unknown error has occur|The following error occurred", re.I)
 
 
@@ -39,7 +48,7 @@ class UiError(Exception):
 
 
 def clean(text: str) -> str:
-    return ANSI_RE.sub("", CURSOR_RE.sub("\n", text)).replace("\r", "")
+    return JOURNAL_RE.sub("", ANSI_RE.sub("", CURSOR_RE.sub("\n", text)).replace("\r", ""))
 
 
 def last_screen(text: str) -> str:
@@ -77,6 +86,8 @@ class Driver:
     root_done: bool = False
     began: bool = False
     finished: bool = False
+    # Answers to type next without waiting for a prompt (it may never show).
+    queued: list[str] = field(default_factory=list)
     seen: dict[str, int] = field(default_factory=dict)
 
     def respond(self, screen: str) -> str:
@@ -138,8 +149,12 @@ class Driver:
             if c["Create user"][1] != "x":
                 return c["Create user"][0]
             if not self.user_name_set and "User name" in o:
+                self.user_name_set = True
+                self.queued = [self.user]
                 return o["User name"]
             if not self.password_set and "Password" in o:
+                self.password_set = True
+                self.queued = [self.password, self.password]
                 return o["Password"]
             admin = c.get("Administrator")
             if admin and admin[1] != "x":
@@ -235,16 +250,27 @@ def drive(console: Console, driver: Driver, start_timeout: float, install_timeou
         console.send(answer)
         if driver.finished:
             return
+        while driver.queued:
+            # The value or password prompt: give it time to appear, then answer.
+            console.read_for(4)
+            value = driver.queued.pop(0)
+            log(f"anaconda-tui: (prompt) -> {'<password>' if value == driver.password else repr(value)}")
+            console.send(value)
         if driver.began:
-            # Installing: wait for the end (or a question).
-            text = console.wait_screen(
-                lambda t: bool(FINISHED_RE.search(t) or FAILED_RE.search(t) or "Please make a selection" in t),
-                install_timeout,
-                quiet=5,
-            )
+            # Installing. The final "Press ENTER to quit" line may never show
+            # (see JOURNAL_RE), so once the console has been quiet for a while,
+            # press Enter: nothing reads input until that prompt, which then
+            # takes it, ends the installer and reboots (QEMU -no-reboot exits).
+            text = console.wait_screen(lambda t: True, install_timeout, quiet=60)
+            if FAILED_RE.search(clean(text)):
+                raise UiError("the installer reported an error")
+            if "Please make a selection" not in clean(text):
+                log("anaconda-tui: installing; pressing Enter for the final prompt")
+                console.send("")
+                return
             driver.began = False
         else:
-            text = console.wait_screen(lambda t: is_prompt(last_screen(t)), 300)
+            text = console.wait_screen(lambda t: bool(WAITING_RE.search(t) or is_prompt(last_screen(t))), 300)
 
 
 # ----------------------------------------------------------------- self-test
@@ -339,18 +365,30 @@ RDP = (
 )
 
 
+# The hub as CI run #32 showed it with inst.notmux (through the journal).
+JOURNAL_HUB = """\
+[   35.027680] anaconda[1971]: refresh]: ================================================================================
+[   35.028496] anaconda[1971]: ================================================================================
+[   35.028821] anaconda[1971]: Installation
+[   35.029450] anaconda[1971]: 1) [x] Language settings                 2) [x] Time settings
+[   35.029811] anaconda[1971]:        (English (United States))                (America/Phoenix timezone)
+[   35.030456] anaconda[1971]: 3) [!] Installation Destination          4) [x] Network configuration
+[   35.030797] anaconda[1971]:        (Processing...)                          (Connected: enp0s1)
+[   35.031454] anaconda[1971]: 5) [!] Root password                     6) [!] User creation
+[   35.031801] anaconda[1971]:        (Root account is disabled)               (No user will be created)
+[   35.032457] anaconda[1971]: Please make a selection from the above ['b' to begin installation, 'q' to quit,
+"""
+
+
 def self_test() -> int:
     d = Driver(user="mados", password="pw-Strong-123!x")
     steps = [
         (RDP, "2"),
-        (HUB.replace("(Automatic partitioning", "(Processing..."), "r"),
+        (JOURNAL_HUB, "r"),
         (HUB, "6"),  # user first
         (USER_EMPTY, "1"),
-        (USER_FORM, "3"),
-        ("Enter a new value for 'User name' and press ENTER: ", "mados"),
-        (USER_FORM.replace("   user", "   mados"), "5"),
-        ("Password: ", "pw-Strong-123!x"),
-        ("Password (confirm): ", "pw-Strong-123!x"),
+        (USER_FORM, "3"),  # then types the queued user name
+        (USER_FORM.replace("   user", "   mados"), "5"),  # then the queued password twice
         (USER_FORM.replace("   user", "   mados"), "6"),
         (USER_FORM.replace("[ ] Administrator", "[x] Administrator"), "c"),
         (HUB, "3"),
@@ -365,6 +403,10 @@ def self_test() -> int:
     failures = 0
     for screen, want in steps:
         got = d.respond(screen)
+        if screen is USER_FORM and d.queued != ["mados"]:
+            failures += 1
+            print(f"FAIL: user name not queued after choosing it: {d.queued}")
+        d.queued = []
         if got != want:
             failures += 1
             print(f"FAIL: {last_screen(screen).splitlines()[0]!r}: got {got!r}, want {want!r}")
