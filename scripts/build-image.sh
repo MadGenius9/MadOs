@@ -15,6 +15,16 @@ tag="$IMAGE_NAME-$variant:$MADOS_VERSION"
 
 python3 "$ROOT/scripts/product.py" validate >/dev/null || die "product/product.toml is invalid"
 announce_sudo
+if [ -n "${BASE_IMAGE_DIGEST:-}" ]; then
+    log "base image pinned by digest (image/config.env); refresh with 'make update-base'"
+else
+    log "warning: base image not pinned; the build follows the moving tag $base"
+fi
+if [ -f "$ROOT/$UPDATE_SIGNING_PUBKEY" ]; then
+    log "updates from $UPDATE_IMAGE_REF will require signatures by $UPDATE_SIGNING_PUBKEY"
+else
+    log "no $UPDATE_SIGNING_PUBKEY: this image will not require signed updates"
+fi
 log "building $tag (base $base, build $bid)"
 $PODMAN build \
     --file "$ROOT/image/Containerfile" \
@@ -26,6 +36,8 @@ $PODMAN build \
     --build-arg "BUILD_ID=$bid" \
     --build-arg "PRODUCT_NAME=$MADOS_PRODUCT_NAME" \
     --build-arg "PRODUCT_VERSION=$MADOS_VERSION" \
+    --build-arg "SOURCE_URL=$MADOS_HOME_URL" \
+    --build-arg "UPDATE_IMAGE_REF=$UPDATE_IMAGE_REF" \
     --tag "$tag" \
     --tag "$IMAGE_NAME-$variant:latest" \
     "$ROOT"
@@ -33,4 +45,5 @@ $PODMAN build \
 mkdir -p "$OUT"
 printf '%s\n' "$tag" > "$OUT/image-ref"
 printf '%s\n' "$bid" > "$OUT/build-id"
+printf '%s\n' "$variant" > "$OUT/variant"
 log "built $tag"

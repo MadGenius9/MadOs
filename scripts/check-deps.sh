@@ -35,6 +35,7 @@ if have rsvg-convert; then ok "rsvg-convert"; else note "rsvg-convert missing: w
 echo "Image (make image / make disk / make iso):"
 if have podman; then ok "podman $(podman --version | awk '{print $3}')"; else bad "podman"; hint podman podman podman; fi
 if have openssl; then ok "openssl (dev password hashing)"; else bad "openssl"; hint openssl openssl openssl; fi
+if have skopeo; then ok "skopeo (make update-base)"; else note "skopeo missing: make update-base will not run"; hint skopeo skopeo skopeo; fi
 avail_kb=$(df -Pk "$ROOT" | awk 'NR==2 {print $4}')
 if [ "${avail_kb:-0}" -ge 52428800 ]; then ok "disk space $((avail_kb / 1048576)) GiB free"; else note "only $((avail_kb / 1048576)) GiB free; image builds need ~50 GiB (repo dir and /var/lib/containers)"; fi
 for h in quay.io ghcr.io; do

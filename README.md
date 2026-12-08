@@ -82,8 +82,9 @@ AccountsService, PipeWire and bootc.
 
 ### Not implemented yet
 
-Account setup during install, automatic rollback, published and signed
-update images (so "Check for Updates" has nothing to find yet), hidden and
+Account setup during install, automatic rollback, published update images
+(signed publishing is ready and waits for the signing key, so "Check for
+Updates" has nothing to find yet), hidden and
 enterprise (802.1X) Wi-Fi networks, pairing Bluetooth devices, choosing sound devices, display
 modes and adding users in MadOS Settings (each page says so and opens the
 KDE module), assistant model providers, MadOS shell, file manager and
@@ -121,8 +122,9 @@ Development images log in automatically as `mados`; the password for
 - Development images have **autologin** and a serial console enabled
   ([docs/security.md](docs/security.md)). Never expose them to untrusted
   networks.
-- No update images are published; `bootc upgrade` on an installed 0.1 system
-  has nothing to fetch.
+- No update images are published yet; `bootc upgrade` on an installed 0.1
+  system has nothing to fetch until the signing key is set up
+  ([docs/development/publishing.md](docs/development/publishing.md)).
 
 ## Roadmap
 

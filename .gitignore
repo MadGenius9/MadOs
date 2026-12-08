@@ -6,3 +6,7 @@
 /build/cache/
 __pycache__/
 *.pyc
+
+# Signing keys: only the public key (image/keys/*.pub) is ever committed.
+*.key
+*.private

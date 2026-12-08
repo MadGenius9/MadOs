@@ -9,6 +9,10 @@ need podman
 [ -f "$OUT/image-ref" ] || die "no image built yet; run 'make image' first"
 payload=$(cat "$OUT/image-ref")
 bid=$(cat "$OUT/build-id")
+# Installed systems follow their variant's published tag (ADR-004). Images
+# from before out/variant existed were dev builds.
+variant=$(cat "$OUT/variant" 2>/dev/null || echo dev)
+target="$UPDATE_IMAGE_REF:$(update_tag "$variant")"
 installer="$IMAGE_NAME-installer:$MADOS_VERSION"
 label=$(printf '%s-%s' "$MADOS_PRODUCT_ID" "$MADOS_VERSION" | tr 'a-z.' 'A-Z_' | cut -c1-32)
 work="$OUT/build/iso"
@@ -16,7 +20,7 @@ rm -rf "$work"
 mkdir -p "$work/output"
 
 announce_sudo
-log "building installer environment $installer"
+log "building installer environment $installer (installed systems update from $target)"
 $PODMAN build \
     --file "$ROOT/image/installer/Containerfile" \
     --build-arg "INSTALLER_BASE_IMAGE=$INSTALLER_BASE_IMAGE" \
@@ -24,7 +28,7 @@ $PODMAN build \
     --build-arg "ISO_LABEL=$label" \
     --build-arg "PRODUCT_NAME=$MADOS_PRODUCT_NAME" \
     --build-arg "PAYLOAD_REF=$payload" \
-    --build-arg "TARGET_REF=$UPDATE_IMAGE_REF:$MADOS_VERSION" \
+    --build-arg "TARGET_REF=$target" \
     --build-arg "ROOTFS=$ROOTFS" \
     --tag "$installer" \
     "$ROOT/image/installer"

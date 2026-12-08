@@ -34,18 +34,23 @@ RUN --mount=type=cache,target=/root/.cargo/registry \
 
 COPY scripts/stage-system.py scripts/product.py scripts/
 COPY system system
+# Public key that published updates must be signed with (if it exists yet).
+COPY image/config.env image/
+COPY image/keys image/keys
 
 ARG MADOS_VARIANT=dev
 ARG GIT_COMMIT=unknown
 ARG BUILD_ID=unknown
 ARG BASE_REF
+ARG UPDATE_IMAGE_REF
 RUN python3 scripts/stage-system.py \
         --bin-dir /out/bin \
         --destdir /staging \
         --variant "${MADOS_VARIANT}" \
         --build-id "${BUILD_ID}" \
         --git-commit "${GIT_COMMIT}" \
-        --base-image "${BASE_REF}"
+        --base-image "${BASE_REF}" \
+        --update-image "${UPDATE_IMAGE_REF}"
 
 # ---------------------------------------------------------------------------
 # Stage 2: the operating system image.
@@ -72,9 +77,14 @@ RUN /usr/libexec/mados/image-finalize \
 ARG PRODUCT_NAME
 ARG PRODUCT_VERSION
 ARG MADOS_VARIANT=dev
+ARG SOURCE_URL
+ARG BASE_REF
+# image.source links the published package to the repository on ghcr.io.
 LABEL org.opencontainers.image.title="${PRODUCT_NAME}" \
       org.opencontainers.image.version="${PRODUCT_VERSION}" \
       org.opencontainers.image.description="${PRODUCT_NAME} ${MADOS_VARIANT} image (bootc)" \
+      org.opencontainers.image.source="${SOURCE_URL}" \
+      org.opencontainers.image.base.name="${BASE_REF}" \
       containers.bootc=1
 
 RUN bootc container lint

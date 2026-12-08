@@ -64,7 +64,7 @@ are **not** presented as MadOS technology.
 | **mados-ai** | partial (architecture + rule-based provider) | `services/mados-ai`; see [ADR-003](ADR-003-mados-ai.md) |
 | **mados-settings** | partial | `apps/mados-settings` (GTK 4); see "Settings" below |
 | **mados-about** | implemented | the About page of mados-settings (`mados-settings --page=about`), `madosctl about` |
-| **mados-update** | partial | check/install/roll back via mados-daemon + Settings; no published images or automatic rollback yet; see [ADR-004](ADR-004-updates.md) |
+| **mados-update** | partial | check/install/roll back via mados-daemon + Settings; signed publishing in CI (waits for the signing key) and signature policy in the image; no automatic rollback yet; see [ADR-004](ADR-004-updates.md) |
 | **mados-session** | partial | Plasma session + MadOS defaults (look-and-feel, accent, wallpaper) from `scripts/stage-system.py`; dev autologin |
 | **mados-shell** | not started | Plasma is the shell until M9; see [ADR-002](ADR-002-desktop-bootstrap.md) |
 | **mados-files** | not started | Dolphin is used |
