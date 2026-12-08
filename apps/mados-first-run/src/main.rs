@@ -7,6 +7,7 @@
 
 use gtk::prelude::*;
 use gtk::{gdk, glib};
+use mados_core::store::{self, StoreView};
 use mados_core::Product;
 use std::path::{Path, PathBuf};
 
@@ -105,6 +106,7 @@ fn build(app: &gtk::Application) {
     let points = [
         "This is an early development build. Expect missing features.".to_string(),
         format!("{} Settings shows your system and controls Wi-Fi, Bluetooth, sound, display, power and updates.", product.product.name),
+        "Get apps and games, Steam included, from Discover, the app store: no commands needed.".to_string(),
         "Updates install next to the running system and only take effect after a restart; the previous version is kept so you can roll back.".to_string(),
         assistant_privacy(),
     ];
@@ -123,12 +125,15 @@ fn build(app: &gtk::Application) {
         .spacing(8)
         .halign(gtk::Align::End)
         .build();
+    let apps = gtk::Button::with_label("Get Apps & Games");
+    apps.set_sensitive(store::available());
     let settings = gtk::Button::with_label("Open Settings");
     settings.set_sensitive(Path::new(SETTINGS).exists());
     let close = gtk::Button::builder()
         .label("Get Started")
         .css_classes(["suggested-action"])
         .build();
+    buttons.append(&apps);
     buttons.append(&settings);
     buttons.append(&close);
     content.append(&buttons);
@@ -143,6 +148,9 @@ fn build(app: &gtk::Application) {
     if let Some(c) = config_dir() {
         let _ = mark_done(&c);
     }
+    apps.connect_clicked(|_| {
+        let _ = StoreView::Home.open();
+    });
     settings.connect_clicked(|_| {
         let _ = std::process::Command::new(SETTINGS).spawn();
     });

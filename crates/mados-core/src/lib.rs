@@ -6,12 +6,14 @@
 //!   (`/proc`, `/sys`, `statvfs`, `os-release`), with graceful fallbacks.
 //! * [`buildinfo`] — image build metadata written at image build time.
 //! * [`names`] — stable technical identifiers (D-Bus names, paths).
+//! * [`apps`] / [`store`] — installed apps; opening the app store (Discover).
 
 pub mod apps;
 pub mod buildinfo;
 pub mod log;
 pub mod names;
 pub mod product;
+pub mod store;
 pub mod sysinfo;
 
 pub use buildinfo::BuildInfo;

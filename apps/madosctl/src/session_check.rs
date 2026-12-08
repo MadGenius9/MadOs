@@ -6,7 +6,8 @@
 //! session bus (a stronger signal than "the process was spawned"). Also
 //! checks that an audio device and a PipeWire default sink exist, and which
 //! first-login welcome window is open (MadOS's, not KDE's) and whether
-//! Plasma reads the MadOS desktop defaults. The result
+//! Plasma reads the MadOS desktop defaults, and that the app store (Discover)
+//! starts with Flathub configured. The result
 //! is written to `$XDG_RUNTIME_DIR/mados/session-check.json`, which
 //! `madosctl boot-report` (system service) relays to the serial console as a
 //! `MADOS_APPS` marker for the VM smoke test.
@@ -34,6 +35,9 @@ const APPS: &[(&str, &str, &[&str], &str)] = &[
     ),
     ("settings", "/usr/bin/mados-settings", &[], "org.mados.Settings"),
 ];
+/// The app store (ADR-007): Discover and its D-Bus name.
+const STORE: (&str, &str) = (mados_core::store::DISCOVER, "org.kde.discover");
+const FLATPAK: &str = "/usr/bin/flatpak";
 const WPCTL: &str = "/usr/bin/wpctl";
 /// Process names (`/proc/<pid>/comm`) of the first-login welcome windows.
 const FIRST_RUN_COMM: &str = "mados-first-run";
@@ -101,6 +105,12 @@ pub struct Report {
     /// Plasma's config search path starts with the MadOS defaults: "ok" or why not.
     #[serde(default)]
     pub defaults: String,
+    /// The app store (Discover) started: an [`Outcome`] string.
+    #[serde(default)]
+    pub store: String,
+    /// Flathub is a system Flatpak remote: "ok", "missing" or "unknown".
+    #[serde(default)]
+    pub flathub: String,
 }
 
 impl Report {
@@ -119,6 +129,8 @@ impl Report {
             ("first_run", &self.first_run),
             ("kde_welcome", &self.kde_welcome),
             ("defaults", &self.defaults),
+            ("store", &self.store),
+            ("flathub", &self.flathub),
         ] {
             if !v.is_empty() {
                 parts.push(format!("{k}={v}"));
@@ -326,6 +338,26 @@ fn check_defaults(uid: u32) -> String {
     }
 }
 
+/// Whether `flatpak remotes --columns=name` output lists Flathub.
+pub fn flathub_status(remotes: &str) -> String {
+    if remotes.lines().any(|l| l.trim() == "flathub") {
+        "ok".into()
+    } else {
+        "missing".into()
+    }
+}
+
+fn check_flathub() -> String {
+    match Command::new(FLATPAK)
+        .args(["remotes", "--system", "--columns=name"])
+        .stderr(Stdio::null())
+        .output()
+    {
+        Ok(o) if o.status.success() => flathub_status(&String::from_utf8_lossy(&o.stdout)),
+        _ => "unknown".into(),
+    }
+}
+
 fn presence(running: bool) -> String {
     if running { "running" } else { "absent" }.to_string()
 }
@@ -378,6 +410,14 @@ pub fn run(args: &[&str]) -> i32 {
         results.push(res);
         children.extend(child);
     }
+    let store = if Path::new(STORE.0).exists() {
+        let (res, child) = check_command(&conn, "store", Command::new(STORE.0), STORE.1, timeout);
+        println!("store: {} after {:.1}s", res.outcome.as_str(), res.seconds);
+        children.extend(child);
+        res.outcome.as_str().to_string()
+    } else {
+        Outcome::Missing.as_str().to_string()
+    };
     let (daemon, bootc) = check_daemon();
     // /proc/self belongs to this process's user.
     let uid = std::fs::metadata("/proc/self").map(|m| m.uid()).unwrap_or(u32::MAX);
@@ -391,16 +431,19 @@ pub fn run(args: &[&str]) -> i32 {
         first_run: presence(process_running(Path::new("/proc"), FIRST_RUN_COMM, uid)),
         kde_welcome: presence(process_running(Path::new("/proc"), KDE_WELCOME_COMM, uid)),
         defaults: check_defaults(uid),
+        store,
+        flathub: check_flathub(),
     };
     println!(
-        "audio: {} daemon: {} bootc: {} assistant: {} first_run: {} kde_welcome: {} defaults: {}",
+        "audio: {} daemon: {} bootc: {} assistant: {} first_run: {} kde_welcome: {} defaults: {} flathub: {}",
         report.audio,
         report.daemon,
         report.bootc,
         report.assistant,
         report.first_run,
         report.kde_welcome,
-        report.defaults
+        report.defaults,
+        report.flathub
     );
     for mut c in children {
         let _ = c.kill();
@@ -594,11 +637,17 @@ mod tests {
             first_run: "running".into(),
             kde_welcome: "absent".into(),
             defaults: "ok".into(),
+            store: "ok".into(),
+            flathub: "ok".into(),
         };
         assert_eq!(
             r.marker(),
-            "terminal=ok browser=running audio=ok daemon=ok bootc=ok first_run=running kde_welcome=absent defaults=ok"
+            "terminal=ok browser=running audio=ok daemon=ok bootc=ok first_run=running kde_welcome=absent defaults=ok \
+             store=ok flathub=ok"
         );
+        assert_eq!(flathub_status("fedora\nflathub\n"), "ok");
+        assert_eq!(flathub_status("fedora\n"), "missing");
+        assert_eq!(flathub_status(""), "missing");
         assert_eq!(token("bootc is not installed; x"), "bootc-is-not-installed--x");
     }
 }

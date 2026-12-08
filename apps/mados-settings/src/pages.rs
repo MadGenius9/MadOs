@@ -6,6 +6,7 @@ use crate::widgets::{self, InfoGrid};
 use gtk::glib;
 use gtk::prelude::*;
 use mados_api::{AssistantProxyBlocking, AssistantReply, ReplyStatus, SystemProxyBlocking, UpdateStatus};
+use mados_core::store::{self, StoreView};
 use mados_core::sysinfo::{self, format_bytes, SessionEnv};
 use mados_core::{Product, SystemInfo};
 use std::cell::RefCell;
@@ -1723,8 +1724,6 @@ pub fn users() -> gtk::Widget {
 
 // ---------------------------------------------------------------- Applications
 
-const DISCOVER: &str = "/usr/bin/plasma-discover";
-
 pub fn applications() -> gtk::Widget {
     let (root, content) = widgets::page("Applications", None);
     let summary = gtk::Label::builder()
@@ -1737,24 +1736,31 @@ pub fn applications() -> gtk::Widget {
     content.append(&grid.borrow().grid);
     content.append(
         &gtk::Label::builder()
-            .label(format!(
-                "Installing and removing apps and choosing default apps are not yet implemented in {} Settings.",
-                product_name()
-            ))
+            .label(
+                "Get apps and games from Discover, the app store. It installs them from Flathub, \
+                 separately from the system, so they keep working across system updates. \
+                 Remove apps in Discover too.",
+            )
             .xalign(0.0)
             .wrap(true)
             .css_classes(["dim-label"])
             .build(),
     );
     let buttons = gtk::Box::new(gtk::Orientation::Horizontal, 8);
-    let discover = gtk::Button::builder()
-        .label("Install or Remove Apps (Discover)")
-        .sensitive(std::path::Path::new(DISCOVER).exists())
-        .build();
-    discover.connect_clicked(|_| {
-        let _ = std::process::Command::new(DISCOVER).spawn();
-    });
-    buttons.append(&discover);
+    for (label, view) in [
+        ("Get Apps (Discover)", StoreView::Home),
+        ("Browse Games", StoreView::Games),
+        ("Get Steam", StoreView::Steam),
+    ] {
+        let b = gtk::Button::builder()
+            .label(label)
+            .sensitive(store::available())
+            .build();
+        b.connect_clicked(move |_| {
+            let _ = view.open();
+        });
+        buttons.append(&b);
+    }
     let defaults = gtk::Button::builder()
         .label("Default Apps (KDE System Settings)")
         .sensitive(crate::kde_settings_available())

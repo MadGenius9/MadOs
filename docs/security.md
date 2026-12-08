@@ -47,6 +47,23 @@ draft, which would have broken updates on a real system. Planned (M7): move
 the bootc mutations into a separate, socket- or D-Bus-activated helper unit
 so the long-running daemon can be sandboxed again.
 
+`mados-flathub.service` (adds the Flathub remote once, ADR-007):
+`NoNewPrivileges`, `ProtectSystem=full` (only `/var` stays writable, for
+`/var/lib/flatpak`), `ProtectHome`, `PrivateTmp`, kernel and control-group
+protection, `RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6`. It runs a
+fixed `flatpak remote-add` with a file from the image.
+
+## Third-party apps (Flathub)
+
+Flathub is enabled by default as the source of user apps (ADR-007). Its
+signing key ships in `/usr/share/mados/flathub.flatpakrepo`, so every
+download is verified. Flathub apps are not reviewed by MadOS: they run in
+Flatpak's sandbox with the permissions their manifest requests, which
+Discover shows before install, along with Flathub's "verified" publisher
+mark. Permissions can be tightened per app in KDE System Settings →
+Flatpak Permissions. Users can remove the Flathub remote; MadOS does not add
+it back.
+
 ## Development-only weakenings (prominently documented)
 
 These exist **only in `dev` variant images** (the default for `make image`)

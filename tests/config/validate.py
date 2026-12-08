@@ -174,7 +174,7 @@ NNP_EXCEPTIONS = {
     "mados-account-labels.service": "restorecon must transition to setfiles_t; ADR-006",
 }
 # Programs from the Fedora base image that MadOS units may run.
-BASE_OS_PROGRAMS = {"/usr/bin/restorecon"}
+BASE_OS_PROGRAMS = {"/usr/bin/restorecon", "/usr/bin/flatpak"}
 
 
 def validate_units(tree: Path) -> None:

@@ -1,3 +1,6 @@
 # MadOS units enabled by default.
 enable mados-boot-report.service
 enable mados-account-labels.service
+enable mados-flathub.service
+# Flathub replaces Fedora's own Flatpak remote, so Discover shows one source.
+disable flatpak-add-fedora-repos.service

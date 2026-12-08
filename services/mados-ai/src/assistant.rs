@@ -63,10 +63,14 @@ pub fn confirmation_prompt(intent: &Intent) -> String {
 }
 
 fn unsupported_message(intent: &Intent) -> String {
+    if let Intent::InstallApp { name } = intent {
+        return format!(
+            "I can't install apps myself yet. Open Discover, the app store, and search for \"{name}\" there."
+        );
+    }
     let what = match intent {
         Intent::FindFile { .. } => "Searching files",
         Intent::OpenApp { .. } => "Opening apps and projects",
-        Intent::InstallApp { .. } => "Installing software",
         _ => "This action",
     };
     format!("{what} is not available in this development build yet.")
@@ -380,10 +384,9 @@ mod tests {
             zbus::block_on(a.ask(":1.1", "sudo rm -rf /")).status,
             ReplyStatus::Denied
         );
-        assert_eq!(
-            zbus::block_on(a.ask(":1.1", "Install Discord")).status,
-            ReplyStatus::Unsupported
-        );
+        let install = zbus::block_on(a.ask(":1.1", "Install Discord"));
+        assert_eq!(install.status, ReplyStatus::Unsupported);
+        assert!(install.message.contains("Discover"), "points to the app store");
         assert_eq!(
             zbus::block_on(a.ask(":1.1", "sing a song")).status,
             ReplyStatus::NotUnderstood
