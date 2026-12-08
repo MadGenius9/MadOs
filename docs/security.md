@@ -22,6 +22,16 @@
    or private keys are committed or baked in. `tests/config/validate.py`
    scans the staged image tree for credential-looking assignments.
 
+7. **Updates must be signed.** CI signs every published image; images
+   built with the project public key (`image/keys/update-signing.pub`)
+   reject unsigned or wrongly signed updates from `UPDATE_IMAGE_REF`
+   ([ADR-004](architecture/ADR-004-updates.md)). The private key exists only
+   as the GitHub Actions secrets `MADOS_SIGNING_KEY` and
+   `MADOS_SIGNING_PASSPHRASE`; `tests/config/validate.py` fails on any
+   private key in the tree. Until the public key is committed, built images
+   accept unsigned updates (Fedora's default policy) and CI publishes
+   nothing.
+
 ## polkit actions
 
 | Action | Default (any / inactive / active) | Used by |

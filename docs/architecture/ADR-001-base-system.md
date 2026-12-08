@@ -115,9 +115,12 @@ Package-mode and OS identity choices for 0.1:
 - **ISO path maturity.** `bootc-generic-iso` is newer than Lorax; the qcow2
   path is primary until the ISO is proven in CI and on hardware.
 - **Size.** Kinoite-based images are multi-GB.
-- **Base image pinning.** Tags float. Reproducible builds require pinning the
-  base by digest (`BASE_IMAGE_DIGEST` in `image/config.env`); the digest is
-  recorded in `/usr/lib/mados/build-info.json` in every build regardless.
+- **Base image pinning.** Tags float, so the base is pinned by digest
+  (`BASE_IMAGE_DIGEST` in `image/config.env`, moved by `make update-base` in
+  a reviewed commit). The pinned reference is recorded in
+  `/usr/lib/mados/build-info.json` and the image's
+  `org.opencontainers.image.base.name` label. Base fixes arrive only when the
+  pin moves, so it must move regularly (ADR-004).
 - **Inherited composition.** Kinoite's package set and defaults are not ours;
   removing packages from an OSTree-based image works but must be done with care.
 

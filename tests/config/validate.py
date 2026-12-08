@@ -119,7 +119,106 @@ def validate_containerfile() -> None:
     for k in ("FEDORA_VERSION", "BASE_IMAGE", "BUILDER_IMAGE", "IMAGE_NAME", "IMAGE_BUILDER", "ROOTFS"):
         check(bool(keys.get(k)), f"image/config.env: {k} must be set")
     check(keys.get("FEDORA_VERSION", "").isdigit(), "FEDORA_VERSION must be a number")
+    # A pinned base makes every build start from the same OS; `make update-base`
+    # moves the pin in a reviewed commit (ADR-001).
+    check(re.fullmatch(r"sha256:[0-9a-f]{64}", keys.get("BASE_IMAGE_DIGEST", "")) is not None,
+          "image/config.env: BASE_IMAGE_DIGEST must pin the base image (sha256:<64 hex>; make update-base)")
+    check(re.fullmatch(r"[a-z0-9.:-]+(/[a-z0-9._-]+)+", keys.get("UPDATE_IMAGE_REF", "")) is not None,
+          "image/config.env: UPDATE_IMAGE_REF must be a lowercase repository without tag")
+    check(bool(keys.get("UPDATE_SIGNING_PUBKEY")), "image/config.env: UPDATE_SIGNING_PUBKEY must be set")
+    # Installed systems follow their variant's published tag, not the version.
+    iso = (ROOT / "scripts/build-iso.sh").read_text()
+    check('TARGET_REF=$target"' in iso and 'update_tag "$variant"' in iso,
+          "build-iso.sh: installed systems must follow update_tag of the image variant")
     check(keys.get("ROOTFS") in {"xfs", "ext4", "btrfs"}, "ROOTFS must be xfs, ext4 or btrfs")
+
+
+# ------------------------------------------------------------------ signed updates
+
+PRIVATE_KEY_RE = re.compile(r"-----BEGIN [A-Z ]*PRIVATE KEY-----")
+
+
+def validate_no_private_keys() -> None:
+    """Only the public half of a signing key may ever be in the repository."""
+    import os
+
+    found = []
+    for dirpath, dirnames, filenames in os.walk(ROOT):
+        dirnames[:] = [d for d in dirnames if d not in {".git", "target", "out"}]
+        for f in filenames:
+            path = Path(dirpath) / f
+            try:
+                if PRIVATE_KEY_RE.search(path.read_text(errors="ignore")):
+                    found.append(str(path.relative_to(ROOT)))
+            except OSError:
+                pass
+    check(not found, f"private keys must never be committed: {found}")
+
+
+def validate_update_signing() -> None:
+    env = dict(
+        l.split("=", 1) for l in (ROOT / "image/config.env").read_text().splitlines()
+        if l and not l.startswith("#") and "=" in l
+    )
+    pubkey = ROOT / env.get("UPDATE_SIGNING_PUBKEY", "image/keys/update-signing.pub")
+    if pubkey.exists():
+        text = pubkey.read_text()
+        check(text.startswith("-----BEGIN PUBLIC KEY-----"), f"{pubkey.relative_to(ROOT)} must be a PEM public key")
+    # Publishing: never unsigned, always verified against the committed key.
+    pub = (ROOT / "scripts/publish-image.sh").read_text()
+    pushes = [l for l in pub.splitlines() if "$PODMAN push" in l]
+    check(len(pushes) == 1 and "--sign-by-sigstore-private-key" in pub, "publish-image.sh must sign every push")
+    check('"default": [{"type": "reject"}]' in pub and "--signature-policy" in pub,
+          "publish-image.sh must verify pushed signatures with a reject-by-default policy")
+    ci = (ROOT / ".github/workflows/ci.yml").read_text()
+    check("make publish" in ci and "github.ref == 'refs/heads/master'" in ci.split("make publish")[0].rsplit("- name:", 1)[1],
+          "ci.yml: images are published only from master")
+    # Policy merge against the base image's real policy.json.
+    merge = ROOT / "system/rootfs/usr/libexec/mados/merge-containers-policy"
+    base = ROOT / "tests/config/fixtures/containers-policy.kinoite.json"
+    repo = env.get("UPDATE_IMAGE_REF", "")
+    rule = {"type": "sigstoreSigned", "keyPath": "/etc/pki/containers/mados-update.pub",
+            "signedIdentity": {"type": "matchRepository"}}
+    with tempfile.TemporaryDirectory() as td:
+        frag = Path(td) / "frag.json"
+        frag.write_text(json.dumps({"schema": "mados.containers-policy/1", "docker": {repo: [rule]}}))
+        r = subprocess.run([sys.executable, str(merge), str(base), str(frag)], capture_output=True, text=True)
+        check(r.returncode == 0, f"merge-containers-policy failed: {r.stderr}")
+        if r.returncode == 0:
+            merged, orig = json.loads(r.stdout), json.loads(base.read_text())
+            check(merged["default"] == orig["default"], "policy merge must keep the base default")
+            check(merged["transports"]["docker-daemon"] == orig["transports"]["docker-daemon"],
+                  "policy merge must keep other transports")
+            check(merged["transports"]["docker"].get(repo) == [rule], "policy merge must add the update repository rule")
+        frag.write_text(json.dumps({"schema": "mados.containers-policy/1",
+                                    "docker": {repo: [{"type": "insecureAcceptAnything"}]}}))
+        r = subprocess.run([sys.executable, str(merge), str(base), str(frag)], capture_output=True, text=True)
+        check(r.returncode != 0, "policy merge must refuse rules other than sigstoreSigned")
+        # Staging with a (test) public key installs the policy; without one, nothing.
+        bins = Path(td) / "bin"
+        bins.mkdir()
+        for b in ("madosctl", "mados-settings", "mados-first-run", "mados-ai", "mados-daemon"):
+            (bins / b).touch()
+        for key in (ROOT / "tests/config/fixtures/not-the-update-key.pub", Path(td) / "absent.pub"):
+            dest = Path(td) / f"stage-{key.stem}"
+            r = subprocess.run([sys.executable, str(ROOT / "scripts/stage-system.py"), "--bin-dir", str(bins),
+                                "--destdir", str(dest), "--signing-pubkey", str(key)], capture_output=True, text=True)
+            check(r.returncode == 0, f"stage-system.py with {key.name}: {r.stderr.strip()}")
+            fragment = dest / "usr/lib/mados/containers-policy.mados.json"
+            regd = dest / "etc/containers/registries.d/50-mados-updates.yaml"
+            installed = dest / "etc/pki/containers/mados-update.pub"
+            if key.exists():
+                check(fragment.exists() and regd.exists() and installed.exists(),
+                      "a signing key must install policy fragment, registries.d entry and key")
+                if fragment.exists():
+                    data = json.loads(fragment.read_text())
+                    check(data["docker"].get(repo) == [rule], f"policy fragment must require {rule} for {repo}")
+                if regd.exists():
+                    check(f"  {repo}:\n    use-sigstore-attachments: true" in regd.read_text(),
+                          "registries.d must read sigstore attachments for the update repository")
+            else:
+                check(not fragment.exists() and not regd.exists() and not installed.exists(),
+                      "without a signing key the image must not change the containers policy")
 
 
 def parse_os_release(text: str) -> dict[str, str]:
@@ -368,6 +467,8 @@ def main() -> int:
     validate_branding_centralized()
     validate_containerfile()
     validate_blueprint()
+    validate_no_private_keys()
+    validate_update_signing()
     validate_os_release_merge(args.staging)
     validate_units(ROOT / "system/rootfs")
     validate_xml(ROOT / "system", staged=False)

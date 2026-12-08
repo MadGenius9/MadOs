@@ -13,6 +13,8 @@
 #   make iso-test      unattended install from the ISO, then smoke-test it
 #   make iso-test-interactive  install through the installer's text UI, then
 #                      smoke-test it
+#   make update-base   pin the newest Fedora base image digest (image/config.env)
+#   make publish       push the built image, signed, to the update registry (CI)
 #   make clean         remove build outputs
 
 SHELL := /bin/sh
@@ -22,7 +24,8 @@ VERSION := $(shell $(PYTHON) scripts/product.py version)
 STAGING := out/staging
 
 .PHONY: all setup build build-release stage test test-unit test-lint test-config \
-        test-harness image disk iso vm vm-iso smoke iso-test iso-test-interactive clean version help
+        test-harness image disk iso vm vm-iso smoke iso-test iso-test-interactive update-base publish \
+        clean version help
 
 all: build
 
@@ -88,6 +91,12 @@ iso-test:
 
 iso-test-interactive:
 	$(PYTHON) tests/smoke/iso_install.py --interactive
+
+update-base:
+	sh scripts/update-base.sh
+
+publish:
+	sh scripts/publish-image.sh
 
 clean:
 	$(CARGO) clean

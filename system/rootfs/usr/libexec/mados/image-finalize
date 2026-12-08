@@ -21,7 +21,20 @@ for unit in mados-boot-report.service mados-account-labels.service; do
     log "enabled $unit"
 done
 
-# 3. Icon cache (best effort; missing cache only slows icon lookup).
+# 3. Signed updates (ADR-004): require signatures for the update repository
+#    when the image was built with the project's public key.
+frag=/usr/lib/mados/containers-policy.mados.json
+if [ -f "$frag" ]; then
+    policy=/etc/containers/policy.json
+    /usr/libexec/mados/merge-containers-policy "$policy" "$frag" > "$policy.new"
+    mv "$policy.new" "$policy"
+    chmod 0644 "$policy"
+    log "containers policy: updates must be signed (rules from $frag)"
+else
+    log "containers policy: unchanged (no update signing key in this build)"
+fi
+
+# 4. Icon cache (best effort; missing cache only slows icon lookup).
 if command -v gtk-update-icon-cache >/dev/null 2>&1; then
     gtk-update-icon-cache -q -f /usr/share/icons/hicolor || true
 fi

@@ -40,10 +40,14 @@ make clean
    with `--locked`, then `scripts/stage-system.py` assembles `/staging`: the
    binaries, `system/rootfs`, the variant overlay and all generated branded
    files.
-3. Final stage (`FROM quay.io/fedora-ostree-desktops/kinoite:44`): installs
+3. Final stage (`FROM quay.io/fedora-ostree-desktops/kinoite` at the digest
+   pinned in `BASE_IMAGE_DIGEST`; `make update-base` moves it): installs
    Konsole, Dolphin, Firefox and qemu-guest-agent, copies `/staging`, runs
-   `/usr/libexec/mados/image-finalize` (os-release merge, unit presets) and
+   `/usr/libexec/mados/image-finalize` (os-release merge, unit presets, the
+   update signature policy when `image/keys/update-signing.pub` exists) and
    finally `bootc container lint`.
+
+Publishing signed images (CI only, from `master`): [publishing.md](publishing.md).
 
 ### What `make disk` does
 

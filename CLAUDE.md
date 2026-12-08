@@ -49,6 +49,11 @@ Lessons that are easy to break again:
   goes through the journal (prompt lines held back; anaconda_tui.py).
 - The boot report prints SELinux denials as `MADOS_AVC`; smoke markers are
   matched as complete lines.
+- Updates: the base image is pinned by digest (`make update-base`); CI
+  publishes to ghcr.io only signed (podman sigstore signing, not `cosign
+  sign`, whose v3 default bundle format containers/image may not read). Never commit a
+  private key; the public key in `image/keys/` turns on signature
+  enforcement (ADR-004, docs/development/publishing.md).
 
 The cloud development environment can build the image (through its egress
 proxy) but not the disk or ISO (no partition support in its kernel, no KVM),

@@ -6,8 +6,13 @@
 #           converts it to qcow2, boots it under KVM and runs the smoke test.
 #           Optionally builds the experimental installer ISO.
 #
-# Nothing is published: artifacts are smoke-test results and checksums (the
-# disk image only when requested on a manual run).
+#   publish pushes to master, after a passing smoke test: pushes the image,
+#           signed, to UPDATE_IMAGE_REF (image/config.env) on ghcr.io. Skipped
+#           until the signing secrets and public key exist
+#           (docs/development/publishing.md). Nothing else is published.
+#
+# Artifacts are smoke-test results and checksums (the disk image only when
+# requested on a manual run).
 
 name: ci
 
@@ -88,6 +93,9 @@ jobs:
     if: github.event_name == 'workflow_dispatch' || (github.event_name == 'push' && github.ref == 'refs/heads/master')
     runs-on: ubuntu-24.04
     timeout-minutes: 180
+    permissions:
+      contents: read
+      packages: write   # push to ghcr.io with GITHUB_TOKEN (publish step only)
     steps:
       - uses: actions/checkout@v4
 
@@ -141,6 +149,30 @@ jobs:
             echo "::endgroup::"
           fi
 
+      # Only what passed the smoke test, only from master, only signed. The
+      # registry login is the workflow's own GITHUB_TOKEN; the signing key is a
+      # repository secret (docs/development/publishing.md).
+      - name: Publish signed image
+        id: publish
+        if: ${{ github.event_name == 'push' && github.ref == 'refs/heads/master' }}
+        env:
+          MADOS_SIGNING_KEY: ${{ secrets.MADOS_SIGNING_KEY }}
+          MADOS_SIGNING_PASSPHRASE: ${{ secrets.MADOS_SIGNING_PASSPHRASE }}
+          REGISTRY_USER: ${{ github.actor }}
+          REGISTRY_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          repo=$(. image/config.env && echo "$UPDATE_IMAGE_REF")
+          pubkey=$(. image/config.env && echo "$UPDATE_SIGNING_PUBKEY")
+          if [ -z "$MADOS_SIGNING_KEY" ] || [ -z "$MADOS_SIGNING_PASSPHRASE" ] || [ ! -f "$pubkey" ]; then
+            echo "::notice::Image not published: needs secrets MADOS_SIGNING_KEY and MADOS_SIGNING_PASSPHRASE and the committed $pubkey (docs/development/publishing.md)"
+            exit 0
+          fi
+          printf 'docker:\n  %s:\n    use-sigstore-attachments: true\n' "$repo" \
+            | sudo tee /etc/containers/registries.d/50-mados-publish.yaml
+          printf '%s' "$REGISTRY_TOKEN" | sudo podman login "${repo%%/*}" -u "$REGISTRY_USER" --password-stdin
+          make publish
+          echo "published $(cat out/published-ref)" >> "$GITHUB_STEP_SUMMARY"
+
       # The ISO needs only the container image, so a failing qcow2 smoke test
       # does not hide ISO results.
       - name: Build installer ISO (experimental)
@@ -185,7 +217,7 @@ jobs:
         if: always()
         run: |
           mkdir -p results
-          cp out/*.sha256 out/build-id out/image-ref results/ 2>/dev/null || true
+          cp out/*.sha256 out/build-id out/image-ref out/published-ref results/ 2>/dev/null || true
           cp out/smoke/report.json out/smoke/serial.log out/smoke/qemu.log \
              out/smoke/screen.* results/ 2>/dev/null || true
           if [ -d out/iso-install ]; then

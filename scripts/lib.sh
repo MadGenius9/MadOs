@@ -40,6 +40,17 @@ base_ref() {
     fi
 }
 
+# Tag installed systems of a variant follow in $UPDATE_IMAGE_REF, and under
+# which CI publishes that variant (ADR-004): dev images are a moving "dev"
+# channel; release images are tagged with the product version.
+update_tag() {
+    case $1 in
+        dev) printf 'dev\n' ;;
+        release) printf '%s\n' "$MADOS_VERSION" ;;
+        *) die "unknown variant '$1'" ;;
+    esac
+}
+
 git_commit() {
     if git -C "$ROOT" rev-parse --short=12 HEAD >/dev/null 2>&1; then
         c=$(git -C "$ROOT" rev-parse --short=12 HEAD)
