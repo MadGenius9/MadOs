@@ -1,6 +1,6 @@
 # ADR-007: App store: KDE Discover with Flathub
 
-- **Status:** Accepted; implemented, unverified in a VM until the next CI image run
+- **Status:** Accepted; verified in a VM (CI run #51: Discover starts, Flathub is a system remote, no failed units)
 - **Date:** 2026-12-08
 
 ## Context
