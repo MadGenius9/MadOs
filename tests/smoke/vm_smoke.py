@@ -21,6 +21,8 @@ Boots an image in QEMU (UEFI) and checks, in order:
                 Plasma's own ~/.config/kdedefaults may come first
      services   MADOS_APPS daemon/bootc/assistant=ok: MadOS's own services
                 answer on the real system and session buses
+     store      MADOS_APPS store=ok flathub=ok: the app store (Discover)
+                started and Flathub is a system Flatpak remote (ADR-007)
   4. network    a non-loopback interface with an IPv4 address (guest agent)
   5. screenshot QMP screendump of the display (artifact for humans)
   6. reboot     clean reboot via the guest agent; a second MADOS_BOOT_OK
@@ -267,6 +269,13 @@ def run(ns: argparse.Namespace) -> int:
             else:
                 ok = all(v == "ok" for v in svc.values())
                 report.add("services", "pass" if ok else "fail", " ".join(f"{k}={v}" for k, v in svc.items()))
+            store = {k: res.get(k) for k in ("store", "flathub")}
+            if all(v is None for v in store.values()):
+                report.add("store", "skip", "image predates the store check")
+            else:
+                # Like apps: "running" = started but no D-Bus name yet.
+                ok = store["store"] in ("ok", "running") and store["flathub"] == "ok"
+                report.add("store", "pass" if ok else "fail", " ".join(f"{k}={v}" for k, v in store.items()))
         else:
             why = "no graphical session" if not session_ok else (m.group(2) if m else "no MADOS_APPS marker")
             report.add("apps", "fail" if ns.require_apps else "skip", why)
@@ -274,6 +283,7 @@ def run(ns: argparse.Namespace) -> int:
             report.add("welcome", "skip", why)
             report.add("defaults", "skip", why)
             report.add("services", "skip", why)
+            report.add("store", "skip", why)
 
         # 4. network via guest agent
         ga = guest_agent(cfg, ns.agent_timeout)

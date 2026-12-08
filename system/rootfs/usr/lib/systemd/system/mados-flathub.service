@@ -1,0 +1,32 @@
+[Unit]
+Description=Add Flathub as the app store's source (mados-flathub)
+Documentation=https://github.com/MadGenius9/MadOs/blob/master/docs/architecture/ADR-007-app-store.md
+# Runs once per installed system, like Fedora's flatpak-add-fedora-repos
+# (which MadOS turns off). The marker keeps a user's later removal of
+# Flathub removed. The .flatpakrepo carries Flathub's signing key, so
+# adding the remote needs no network.
+ConditionPathExists=!/var/lib/flatpak/.mados-flathub
+After=local-fs.target
+Before=flatpak-system-helper.service
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/bin/flatpak remote-add --system --if-not-exists --from flathub /usr/share/mados/flathub.flatpakrepo
+ExecStartPost=/usr/bin/touch /var/lib/flatpak/.mados-flathub
+SyslogIdentifier=mados-flathub
+NoNewPrivileges=yes
+# Writes only /var/lib/flatpak; network is optional (appstream metadata).
+ProtectSystem=full
+ProtectHome=yes
+PrivateTmp=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+SystemCallArchitectures=native
+
+[Install]
+WantedBy=multi-user.target

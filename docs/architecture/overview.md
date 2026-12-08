@@ -49,7 +49,7 @@ are **not** presented as MadOS technology.
 | Terminal | Konsole | KDE | used as-is in 0.1 |
 | File manager | Dolphin | KDE | used as-is in 0.1 |
 | Browser | Firefox | Mozilla/Fedora | used as-is in 0.1 |
-| Apps | Flatpak | Fedora | none yet |
+| Apps | Flatpak, Flathub, KDE Discover | Flathub/KDE | Flathub on by default; Discover is the app store ([ADR-007](ADR-007-app-store.md)) |
 | Security | SELinux (enforcing) | Fedora | kept enabled |
 
 ## MadOS components
@@ -171,7 +171,7 @@ via `mados-audio`; device choice and input still delegated to KDE),
 **Users** (read-only list from AccountsService with administrator/standard
 roles; account changes still delegated to KDE), **Applications** (installed
 apps from desktop entries: system image, system and user Flatpaks;
-install/remove opens Discover),
+"Get Apps", "Browse Games" and "Get Steam" open Discover, ADR-007),
 **Storage**, **Power** (restart/shut down through mados-daemon), **Updates**
 (status, check, install, roll back, restart — through mados-daemon),
 **Assistant**, **Privacy** (assistant provider and where requests are
@@ -204,3 +204,4 @@ target rather than from screenshots. See [testing.md](../development/testing.md)
 - [ADR-004](ADR-004-updates.md) — Transactional updates and rollback
 - [ADR-005](ADR-005-ui-toolkit.md) — GTK 4 + Rust for MadOS system applications
 - [ADR-006](ADR-006-account-labels.md) — Account database labels on installed systems (restorecon at boot)
+- [ADR-007](ADR-007-app-store.md) — App store: KDE Discover with Flathub on by default

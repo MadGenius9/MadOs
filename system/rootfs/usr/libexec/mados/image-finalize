@@ -16,10 +16,13 @@ fi
 log "os-release: $(grep '^PRETTY_NAME=' "$base")"
 
 # 2. Enable MadOS units according to presets.
-for unit in mados-boot-report.service mados-account-labels.service; do
+for unit in mados-boot-report.service mados-account-labels.service mados-flathub.service; do
     systemctl preset "$unit"
     log "enabled $unit"
 done
+# Fedora's Flatpak remote is replaced by Flathub (ADR-007).
+systemctl preset flatpak-add-fedora-repos.service
+log "flatpak-add-fedora-repos.service: $(systemctl is-enabled flatpak-add-fedora-repos.service || true)"
 
 # 3. Signed updates (ADR-004): require signatures for the update repository
 #    when the image was built with the project's public key.
