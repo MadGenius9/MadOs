@@ -25,6 +25,7 @@ $PODMAN build \
     --build-arg "PRODUCT_NAME=$MADOS_PRODUCT_NAME" \
     --build-arg "PAYLOAD_REF=$payload" \
     --build-arg "TARGET_REF=$UPDATE_IMAGE_REF:$MADOS_VERSION" \
+    --build-arg "ROOTFS=$ROOTFS" \
     --tag "$installer" \
     "$ROOT/image/installer"
 

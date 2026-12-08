@@ -27,6 +27,7 @@ ARG ISO_LABEL
 ARG PRODUCT_NAME
 ARG PAYLOAD_REF
 ARG TARGET_REF
+ARG ROOTFS
 # interactive-defaults.ks: `xconfig --startxonboot` makes the installed system
 # boot to the desktop (graphical.target) even after a text-mode install.
 RUN test -n "${ISO_LABEL}" && test -n "${PAYLOAD_REF}" && test -n "${TARGET_REF}" \
@@ -41,6 +42,20 @@ RUN test -n "${ISO_LABEL}" && test -n "${PAYLOAD_REF}" && test -n "${TARGET_REF}
         > /usr/lib/image-builder/bootc/iso.yaml \
     && printf 'xconfig --startxonboot\nbootc --source-imgref containers-storage:%s --target-imgref %s\n' \
         "${PAYLOAD_REF}" "${TARGET_REF}" > /usr/share/anaconda/interactive-defaults.ks
+
+# Automatic partitioning in the interactive installer: plain partitions with
+# the image's root file system (ROOTFS, image/config.env), as on the qcow2
+# and the unattended install. Fedora's profile defaults to btrfs, where
+# systemd-remount-fs.service failed on the installed system (CI run #36).
+# conf.d is read after the profile, so it wins; users can still pick another
+# scheme in the installer. Only / is created (plus what booting needs): the
+# default separate /home partition left the installed system in emergency
+# mode (CI run #44: home.mount failed), because on bootc /home is a symlink
+# to /var/home.
+RUN test -n "${ROOTFS}" \
+    && mkdir -p /etc/anaconda/conf.d \
+    && printf '[Storage]\ndefault_scheme = PLAIN\nfile_system_type = %s\ndefault_partitioning =\n    /  (min 15 GiB)\n' \
+        "${ROOTFS}" > /etc/anaconda/conf.d/90-mados-storage.conf
 
 # enforcing=0 above makes SELinux permissive in the installer environment
 # only. Upstream's recipe uses selinux=0, but Anaconda copies a selinux= boot
