@@ -70,7 +70,10 @@ KDE Plasma (Fedora Kinoite) as a temporary bootstrap, and this README says so.
   open, saved and password-protected networks, a wrong password asking
   again and not being kept), Sound (real PulseAudio test server,
   cross-checked with `pactl`), Display (sysfs; brightness via logind,
-  mock-tested), Users (mock AccountsService), Applications (desktop entries),
+  mock-tested), Power (mock UPower, power-profiles service and PowerDevil:
+  battery on a laptop and none on a desktop VM, switching the power mode and
+  a refusal reverting it, screen and sleep timeouts written to
+  `powerdevilrc` and PowerDevil asked to reload), Users (mock AccountsService), Applications (desktop entries),
   Updates (check → install → pending restart, simulated bootc), Privacy
   (read from the running assistant).
 - First-run welcome window: shown once per user, then never again.
@@ -79,7 +82,7 @@ KDE Plasma (Fedora Kinoite) as a temporary bootstrap, and this README says so.
 
 On the booted image: the state-changing actions of MadOS services (the smoke
 test only exercises read-only calls) against the *real* polkit, logind, NetworkManager, BlueZ,
-AccountsService, PipeWire and bootc.
+AccountsService, PipeWire, UPower, tuned-ppd, PowerDevil and bootc.
 
 ### Not implemented yet
 
