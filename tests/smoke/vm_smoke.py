@@ -14,6 +14,9 @@ Boots an image in QEMU (UEFI) and checks, in order:
      apps       MADOS_APPS (dev images): terminal, file manager, browser and
                 settings each started and claimed their D-Bus name
      audio      MADOS_APPS audio=ok: sound card + PipeWire default sink
+     sound      MADOS_APPS sound=ok: the Settings sound page's library lists an
+                output and an input on PipeWire, sets each as the default and
+                changes (then restores) the input's volume and mute
      welcome    MADOS_APPS first_run=running kde_welcome=absent: the MadOS
                 first-run window opened at first login, KDE's Welcome Center not
      defaults   MADOS_APPS defaults=ok: in plasmashell's XDG_CONFIG_DIRS the MadOS
@@ -252,6 +255,11 @@ def run(ns: argparse.Namespace) -> int:
             report.add("apps", "fail" if bad else "pass", detail)
             audio = res.get("audio", "unknown")
             report.add("audio", {"ok": "pass", "unknown": "skip"}.get(audio, "fail"), f"audio={audio}")
+            sound = res.get("sound")
+            if sound is None:
+                report.add("sound", "skip", "image predates the sound device check")
+            else:
+                report.add("sound", "pass" if sound == "ok" else "fail", f"sound={sound}")
             welcome = {k: res.get(k) for k in ("first_run", "kde_welcome")}
             if all(v is None for v in welcome.values()):
                 report.add("welcome", "skip", "image predates the welcome check")
@@ -280,6 +288,7 @@ def run(ns: argparse.Namespace) -> int:
             why = "no graphical session" if not session_ok else (m.group(2) if m else "no MADOS_APPS marker")
             report.add("apps", "fail" if ns.require_apps else "skip", why)
             report.add("audio", "skip", why)
+            report.add("sound", "skip", why)
             report.add("welcome", "skip", why)
             report.add("defaults", "skip", why)
             report.add("services", "skip", why)

@@ -761,6 +761,7 @@ dependencies = [
  "libpulse-binding",
  "mados-core",
  "serde",
+ "serde_json",
  "tempfile",
  "thiserror",
 ]

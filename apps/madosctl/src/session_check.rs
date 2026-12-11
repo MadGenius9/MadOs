@@ -111,6 +111,10 @@ pub struct Report {
     /// Flathub is a system Flatpak remote: "ok", "missing" or "unknown".
     #[serde(default)]
     pub flathub: String,
+    /// The Settings sound page's calls against the session's sound server
+    /// (`mados-settings --check-sound`): "ok", or what failed.
+    #[serde(default)]
+    pub sound: String,
 }
 
 impl Report {
@@ -131,6 +135,7 @@ impl Report {
             ("defaults", &self.defaults),
             ("store", &self.store),
             ("flathub", &self.flathub),
+            ("sound", &self.sound),
         ] {
             if !v.is_empty() {
                 parts.push(format!("{k}={v}"));
@@ -232,6 +237,45 @@ fn audio_status() -> String {
             return "no-sink".into();
         }
         std::thread::sleep(Duration::from_secs(2));
+    }
+}
+
+/// Runs the Settings sound page's own self-check (`mados-settings
+/// --check-sound`) as the session's user, so the sound library is exercised
+/// by the binary that ships it and never linked into this root-capable tool.
+fn check_sound() -> String {
+    let settings = APPS.iter().find(|a| a.0 == "settings").map(|a| a.1).unwrap_or_default();
+    if !Path::new(settings).exists() {
+        return "missing".into();
+    }
+    let Ok(mut child) = Command::new(settings)
+        .arg("--check-sound")
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+    else {
+        return "not-started".into();
+    };
+    let deadline = Instant::now() + Duration::from_secs(60);
+    loop {
+        match child.try_wait() {
+            Ok(Some(_)) => break,
+            Ok(None) if Instant::now() < deadline => std::thread::sleep(Duration::from_millis(200)),
+            _ => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return "timeout".into();
+            }
+        }
+    }
+    let mut out = String::new();
+    if let Some(mut stdout) = child.stdout.take() {
+        let _ = std::io::Read::read_to_string(&mut stdout, &mut out);
+    }
+    match out.lines().next().map(str::trim) {
+        Some(line) if !line.is_empty() => token(line),
+        _ => "no-answer".into(),
     }
 }
 
@@ -433,9 +477,10 @@ pub fn run(args: &[&str]) -> i32 {
         defaults: check_defaults(uid),
         store,
         flathub: check_flathub(),
+        sound: check_sound(),
     };
     println!(
-        "audio: {} daemon: {} bootc: {} assistant: {} first_run: {} kde_welcome: {} defaults: {} flathub: {}",
+        "audio: {} daemon: {} bootc: {} assistant: {} first_run: {} kde_welcome: {} defaults: {} flathub: {} sound: {}",
         report.audio,
         report.daemon,
         report.bootc,
@@ -443,7 +488,8 @@ pub fn run(args: &[&str]) -> i32 {
         report.first_run,
         report.kde_welcome,
         report.defaults,
-        report.flathub
+        report.flathub,
+        report.sound
     );
     for mut c in children {
         let _ = c.kill();
@@ -639,11 +685,12 @@ mod tests {
             defaults: "ok".into(),
             store: "ok".into(),
             flathub: "ok".into(),
+            sound: "ok".into(),
         };
         assert_eq!(
             r.marker(),
             "terminal=ok browser=running audio=ok daemon=ok bootc=ok first_run=running kde_welcome=absent defaults=ok \
-             store=ok flathub=ok"
+             store=ok flathub=ok sound=ok"
         );
         assert_eq!(flathub_status("fedora\nflathub\n"), "ok");
         assert_eq!(flathub_status("fedora\n"), "missing");

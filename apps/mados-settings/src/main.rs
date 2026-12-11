@@ -6,6 +6,7 @@
 
 mod bg;
 mod pages;
+mod sound;
 mod widgets;
 
 use gtk::prelude::*;
@@ -86,7 +87,7 @@ fn build(app: &gtk::Application) -> gtk::Stack {
     add("network", "Network & Wi-Fi", pages::network());
     add("bluetooth", "Bluetooth", pages::bluetooth());
     add("display", "Display", pages::display());
-    add("sound", "Sound", pages::sound());
+    add("sound", "Sound", sound::page());
     add("power", "Power", pages::power());
     add("storage", "Storage", pages::storage());
     add("users", "Users", pages::users());
@@ -123,6 +124,14 @@ fn main() -> glib::ExitCode {
         "Show this page (about, network, bluetooth, display, sound, …)",
         Some("NAME"),
     );
+    app.add_main_option(
+        "check-sound",
+        glib::Char::from(b'\0'),
+        glib::OptionFlags::HIDDEN,
+        glib::OptionArg::None,
+        "Exercise the sound page's calls and print ok or what failed (smoke tests)",
+        None,
+    );
     // `show-page` is also how the assistant opens a page: it calls
     // org.freedesktop.Application.ActivateAction on org.mados.Settings,
     // which D-Bus activation starts when it is not running.
@@ -135,6 +144,10 @@ fn main() -> glib::ExitCode {
     // goes through the same action, so it also reaches a window that is
     // already open in another process.
     app.connect_handle_local_options(|app, options| {
+        if options.contains("check-sound") {
+            println!("{}", sound::self_check());
+            return ControlFlow::Break(glib::ExitCode::SUCCESS);
+        }
         let page = options
             .lookup::<String>("page")
             .ok()
