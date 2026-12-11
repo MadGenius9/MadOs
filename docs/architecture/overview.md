@@ -57,7 +57,7 @@ are **not** presented as MadOS technology.
 | Component | 0.1 status | Implementation |
 |---|---|---|
 | **mados-core** | implemented | `crates/mados-core`: product metadata, system information, logging, stable names |
-| **mados-audio** | implemented | `crates/mados-audio`: output devices, volume, mute through the user's sound server; separate crate so root services never link audio libraries |
+| **mados-audio** | implemented | `crates/mados-audio`: output and input devices, default device, volume, mute and a change watcher through the user's sound server; separate crate so root services and tools (madosctl) never link audio libraries |
 | **mados-api** | implemented | `crates/mados-api`: D-Bus contracts and client proxies; `network` (NetworkManager), `bluetooth` (BlueZ), `display` (sysfs + logind) and `accounts` (AccountsService) clients; `mock-system-services` example for UI work |
 | **mados-daemon** (system service; part of *mados-permissions*) | implemented | `services/mados-daemon`: `org.mados.System1`; polkit-checked power actions via logind; bootc status |
 | **mados-permissions** | partial | polkit actions in `system/templates/org.mados.system.policy`, enforced in mados-daemon; assistant policy in `services/mados-ai/src/policy.rs` |
@@ -131,7 +131,7 @@ service's own D-Bus API is used directly, which already enforces polkit):
 |---|---|---|
 | Wi-Fi, networking | NetworkManager D-Bus | **done for status, radio and joining networks** (scan, list, connect with password; saved profiles reused): `mados_api::network` is the single client used by Settings and mados-ai (NM polkit applies to the user: `wifi.scan`, `network-control`, `settings.modify.*`) |
 | Bluetooth | BlueZ D-Bus | **done for status + adapter power**: `mados_api::bluetooth`, shared by Settings and mados-ai |
-| Audio | PipeWire (`pipewire-pulse`) | **done for output volume/mute**: `mados-audio` uses PipeWire's PulseAudio-compatible client API (libpulse) as the user; output selection and input later |
+| Audio | PipeWire (`pipewire-pulse`) | **done for device choice, volume and mute of outputs and inputs**: `mados-audio` uses PipeWire's PulseAudio-compatible client API (libpulse) as the user; WirePlumber stores the chosen defaults and moves streams; profiles and per-app volume stay in KDE |
 | Displays, brightness | sysfs DRM + logind `SetBrightness` | **done for outputs + brightness**: `mados_api::display`, shared by Settings and mados-ai; modes/arrangement belong to the compositor (KWin), later |
 | Power, reboot, shutdown | **org.mados.System1** → logind | done |
 | Updates | **org.mados.System1** → bootc | **done**: status, check, stage, rollback (progress reporting later) |
@@ -166,8 +166,9 @@ hidden and enterprise networks still delegated to KDE),
 **Bluetooth** (BlueZ adapter state, paired/connected devices, adapter power;
 pairing still delegated to KDE), **Display** (connected outputs and preferred
 modes from sysfs; backlight slider through logind `SetBrightness`; modes and
-arrangement still delegated to KDE), **Sound** (output devices, volume, mute
-via `mados-audio`; device choice and input still delegated to KDE),
+arrangement still delegated to KDE), **Sound** (choose the output and input device, volume and mute
+of each device via `mados-audio`, updated live as devices come and go;
+profiles and per-app volume still delegated to KDE),
 **Users** (read-only list from AccountsService with administrator/standard
 roles; account changes still delegated to KDE), **Applications** (installed
 apps from desktop entries: system image, system and user Flatpaks;

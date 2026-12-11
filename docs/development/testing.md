@@ -39,6 +39,12 @@ copy-on-write overlay) and checks:
    - **audio** — same marker: `audio=ok` means the kernel found a sound card
      (`/proc/asound/cards`) and WirePlumber has a default sink
      (`wpctl inspect @DEFAULT_AUDIO_SINK@`).
+   - **sound** — same marker: `sound=ok` means `mados-settings --check-sound`,
+     run as the session's user, made the Settings sound page's calls against
+     the real PipeWire: it listed an output and an input, set each as the
+     default (the current one, so nothing changes) and changed the input's
+     volume and mute, saw the change, then put them back. Otherwise it names
+     the step that failed (e.g. `no-input`, `volume-refused`).
    - **services** — same marker: `daemon=ok` (org.mados.System1 answered
      `GetSystemInfo` on the real system bus: D-Bus activation, bus policy,
      SELinux and unit hardening all allowed it), `bootc=ok` (real
@@ -73,7 +79,7 @@ harness):
 MADOS_BOOT_OK version=0.1.0-dev build=<id> kernel=<release> selinux=enforcing labels=ok state=running failed=none
 MADOS_SESSION_OK type=wayland class=user desktop=KDE user=mados
 MADOS_SESSION_NONE reason=timeout
-MADOS_APPS terminal=ok files=ok browser=ok settings=ok audio=ok daemon=ok bootc=ok assistant=ok first_run=running kde_welcome=absent defaults=ok
+MADOS_APPS terminal=ok files=ok browser=ok settings=ok audio=ok daemon=ok bootc=ok assistant=ok first_run=running kde_welcome=absent defaults=ok sound=ok
 MADOS_APPS_NONE reason=timeout
 MADOS_SHUTDOWN
 ```

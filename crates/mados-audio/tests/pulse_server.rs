@@ -35,6 +35,8 @@ fn start_server() -> Option<Server> {
             ),
             "--load=module-null-sink sink_name=speakers sink_properties=device.description=Speakers",
             "--load=module-null-sink sink_name=headphones sink_properties=device.description=Headphones",
+            "--load=module-null-source source_name=mic description=Microphone",
+            "--load=module-null-source source_name=linein description=Line-In",
             "--load=module-default-device-restore",
         ])
         .env("HOME", dir.path())
@@ -100,4 +102,100 @@ fn status_volume_and_mute_against_real_server() {
     assert!(pactl(&["get-sink-mute", &default.name]).contains("yes"));
     mados_audio::set_muted(false).unwrap();
     assert!(!mados_audio::status().unwrap().default_output().unwrap().muted);
+
+    devices_against_real_server();
+    watch_against_real_server();
+}
+
+/// `watch` reports changes made by another client: volume and a new device.
+fn watch_against_real_server() {
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let _ = mados_audio::watch(move || {
+            let _ = tx.send(());
+        });
+    });
+    // The first call says the watcher is subscribed; then change something from outside.
+    assert!(
+        rx.recv_timeout(Duration::from_secs(5)).is_ok(),
+        "watch reports that it is subscribed"
+    );
+    pactl(&["set-sink-volume", "speakers", "61%"]);
+    assert!(
+        rx.recv_timeout(Duration::from_secs(5)).is_ok(),
+        "a volume change made by pactl reaches the watcher"
+    );
+    while rx.try_recv().is_ok() {}
+    pactl(&["load-module", "module-null-sink", "sink_name=hdmi"]);
+    assert!(
+        rx.recv_timeout(Duration::from_secs(5)).is_ok(),
+        "a new output reaches the watcher"
+    );
+    assert!(mados_audio::status().unwrap().outputs.iter().any(|o| o.name == "hdmi"));
+}
+
+/// The device picker: inputs without monitors, choosing defaults, and
+/// volume/mute of a device that is not the default.
+fn devices_against_real_server() {
+    use mados_audio::{AudioError, DeviceKind};
+    let st = mados_audio::status().unwrap();
+    assert_eq!(st.schema, 2);
+    let inputs: Vec<&str> = st.inputs.iter().map(|d| d.name.as_str()).collect();
+    assert_eq!(inputs.len(), 2, "monitor sources are not inputs: {inputs:?}");
+    assert!(inputs.contains(&"mic") && inputs.contains(&"linein"), "{inputs:?}");
+
+    // Switch the default output to the other device, as the picker does.
+    let other = st.outputs.iter().find(|o| !o.is_default).unwrap().clone();
+    mados_audio::set_default_device(DeviceKind::Output, &other.name).unwrap();
+    let st = mados_audio::status().unwrap();
+    assert_eq!(st.default_output().unwrap().name, other.name);
+    assert_eq!(st.outputs[0].name, other.name, "new default listed first");
+    assert!(pactl(&["get-default-sink"]).contains(&other.name));
+
+    // Default input: pick each one in turn, checked by an independent client.
+    for name in ["linein", "mic"] {
+        mados_audio::set_default_device(DeviceKind::Input, name).unwrap();
+        assert_eq!(mados_audio::status().unwrap().default_input().unwrap().name, name);
+        assert!(pactl(&["get-default-source"]).contains(name));
+    }
+
+    // Volume and mute of one device leave the others alone.
+    mados_audio::set_device_volume(DeviceKind::Input, "linein", 42).unwrap();
+    mados_audio::set_device_muted(DeviceKind::Input, "linein", true).unwrap();
+    let st = mados_audio::status().unwrap();
+    let linein = st.find(DeviceKind::Input, "linein").unwrap();
+    assert_eq!((linein.volume_percent, linein.muted), (42, true));
+    let mic = st.find(DeviceKind::Input, "mic").unwrap();
+    assert_eq!((mic.volume_percent, mic.muted), (100, false));
+    assert!(pactl(&["get-source-volume", "linein"]).contains("42%"));
+    assert!(pactl(&["get-source-mute", "linein"]).contains("yes"));
+
+    let speakers_before = st.find(DeviceKind::Output, "speakers").unwrap().clone();
+    let target = if other.name == "speakers" {
+        "headphones"
+    } else {
+        "speakers"
+    };
+    mados_audio::set_device_volume(DeviceKind::Output, target, 20).unwrap();
+    let st = mados_audio::status().unwrap();
+    assert_eq!(st.find(DeviceKind::Output, target).unwrap().volume_percent, 20);
+    if target == "headphones" {
+        assert_eq!(st.find(DeviceKind::Output, "speakers").unwrap(), &speakers_before);
+    }
+
+    // Names are checked: no made-up devices, no monitor as an input.
+    for (kind, name) in [
+        (DeviceKind::Output, "nonexistent"),
+        (DeviceKind::Input, "speakers.monitor"),
+        (DeviceKind::Output, "mic"),
+    ] {
+        assert!(matches!(
+            mados_audio::set_default_device(kind, name),
+            Err(AudioError::UnknownDevice)
+        ));
+        assert!(matches!(
+            mados_audio::set_device_volume(kind, name, 10),
+            Err(AudioError::UnknownDevice)
+        ));
+    }
 }
