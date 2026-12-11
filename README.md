@@ -83,7 +83,7 @@ AccountsService, PipeWire and bootc.
 
 ### Not implemented yet
 
-Account setup during install, automatic rollback, published update images
+Account setup during install, published update images
 (signed publishing is ready and waits for the signing key, so "Check for
 Updates" has nothing to find yet), hidden and
 enterprise (802.1X) Wi-Fi networks, pairing Bluetooth devices, choosing sound devices, display

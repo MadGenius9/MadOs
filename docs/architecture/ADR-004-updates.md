@@ -41,7 +41,7 @@ MadOS uses **bootc (OSTree)** deployments (ADR-001):
 | Check for updates from Settings (`CheckForUpdate`, bootc `cachedUpdate`) | implemented; polkit `org.mados.system.updates.check` (active user) |
 | Install update from Settings (`StartUpdate` → `bootc upgrade`, staged for next boot, never auto-reboots) | implemented; polkit `org.mados.system.updates.apply` (admin auth); verified against a simulated bootc, unverified on a real bootc system |
 | Roll back from Settings (`StartRollback` → `bootc rollback`) | implemented; same polkit action; same verification status |
-| Automatic rollback when a new deployment fails to boot | not implemented |
+| Automatic rollback when a new deployment fails its health check | implemented with greenboot (see *Automatic rollback* below); `make rollback-test` proves it in a VM |
 | Published images (CI, `master`, after the smoke test) | implemented; waits for the signing key and secrets, unverified on ghcr.io |
 | Signed images / signature policy | implemented: CI signs every push; images built with the public key require signatures for `UPDATE_IMAGE_REF`. Verified against a local registry with Fedora 44's containers/image (skopeo 1.22): signed accepted, unsigned and wrong-key rejected. `bootc upgrade` itself is unverified |
 
@@ -51,10 +51,8 @@ MadOS uses **bootc (OSTree)** deployments (ADR-001):
   `StartUpdate`, `StartRollback`, `UpdateJobFinished` signal and `Busy`
   property on `org.mados.System1`; one job at a time; Settings UI. Still
   missing: download progress reporting and published images to update from.
-- **Automatic rollback:** boot-counting with `greenboot`-style health checks
-  — the `mados-boot-report` marker (graphical target reached, no failed
-  critical units) is the natural health signal; after N failed boots the
-  previous deployment is selected.
+- **Automatic rollback:** done with greenboot (2026-12-11, below). Next: a
+  deployment that hangs before the health check runs (see *Limits*).
 - **Release channels:** `:dev` (dev variant, every good `master` build)
   exists; release images are tagged with the product version; `:beta` and
   `:stable` come with the release process (M10).
@@ -97,3 +95,52 @@ needs a transition image (publishing.md). The base image is pinned by
 digest (`BASE_IMAGE_DIGEST`, `make update-base`) so a base change is a
 reviewed, smoke-tested commit; the cost is that base fixes arrive only when
 the pin moves.
+
+## Automatic rollback (2026-12-11)
+
+**Decision.** Use **greenboot** (Fedora's `greenboot` package, the Rust
+rewrite greenboot-rs, upstream), not a MadOS mechanism. Its default checks
+(`greenboot-default-health-checks`) are not installed: one requires DNS for
+the update repository and would fail every offline boot.
+
+```
+update staged ──greenboot-set-rollback-trigger (at shutdown)──► next boot
+health check (greenboot-healthcheck.service, before boot-complete.target)
+  green ─► boot_success=1, done
+  red   ─► boot_counter=3, reboot ─► … ─► counter 0 ─► bootc rollback, reboot
+```
+
+- **What is checked.** `/usr/lib/greenboot/check/required.d/50-mados-health.sh`
+  runs `madosctl health-check`: mados-daemon starts and answers on the
+  system bus (without it Settings cannot install or roll back updates),
+  and, when the system boots to the desktop, the login manager
+  (`display-manager.service`) becomes active within 120 s.
+- **No pointless reboots.** A failed check fails the boot only when `bootc
+  status` has a rollback deployment. With nothing to return to (a fresh
+  install), rebooting would only repeat the failure, so it is logged and
+  the boot is left alone.
+- **Attempts.** greenboot's default, `GREENBOOT_MAX_BOOT_ATTEMPTS=3` in
+  `/etc/greenboot/greenboot.conf`.
+- **GRUB.** greenboot's boot-counting snippet comes in through bootupd's
+  static GRUB configuration (`/usr/lib/bootupd/grub2-static/configs.d/
+  08_greenboot.cfg`), which only new installs receive. The boot report's
+  `grub=` field says whether a system has it; the smoke test requires it.
+- **Upstream bug worked around.** greenboot 0.16.6 (Fedora 44) never
+  stops `greenboot-set-rollback-trigger.service` at shutdown, so a staged
+  update is never recorded and an unhealthy one is not rolled back
+  ([greenboot-rs#218](https://github.com/fedora-iot/greenboot-rs/issues/218)).
+  The drop-in `greenboot-set-rollback-trigger.service.d/50-mados-stop-at-shutdown.conf`
+  adds the two lines of the upstream fix (0.16.7); remove it once Fedora 44
+  ships that version.
+
+**Verification.** `make rollback-test` (docs/development/testing.md) stages
+a copy of the running deployment whose health check fails, and checks that
+the VM returns to the good deployment by itself.
+
+**Limits.**
+- A deployment that never reaches the health check (kernel panic, hang in
+  early boot) is not counted: greenboot sets the boot counter only after a
+  failed check. GRUB's own fallback covers a kernel that does not load;
+  otherwise pick the previous entry in the boot menu.
+- Systems installed before this change lack the GRUB snippet until bootupd
+  updates their static configuration.

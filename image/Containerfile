@@ -61,11 +61,14 @@ FROM ${BASE_REF}
 # Konsole (terminal), Dolphin (files), Firefox (browser).
 # steam-devices: udev rules that let Steam (a Flathub app, ADR-007) use game
 # controllers and VR headsets.
+# greenboot: boot health checks and automatic rollback of updates (ADR-004);
+# its default checks (greenboot-default-health-checks) are left out because
+# one fails every offline boot.
 # qemu-guest-agent lets the VM smoke test request clean reboot/shutdown; it
 # only activates when a virtio guest-agent port exists (VMs), and Fedora's
 # default configuration blocks guest-exec/file RPCs.
 RUN dnf -y install --setopt=install_weak_deps=False \
-        konsole dolphin firefox qemu-guest-agent steam-devices \
+        konsole dolphin firefox qemu-guest-agent steam-devices greenboot \
     && dnf clean all \
     && rm -rf /var/cache/* /var/lib/dnf /var/log/* /run/dnf
 

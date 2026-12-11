@@ -5,7 +5,8 @@
 //! the journal and the console (the serial port in test VMs):
 //!
 //!   MADOS_BOOT_OK version=… build=… kernel=… selinux=enforcing|permissive|disabled labels=ok|n/a|FILE:TYPE,…
-//!                 state=running|degraded failed=…        (one line)
+//!                 state=running|degraded failed=…
+//!                 greenboot=green|red|off|absent|… grub=ok|missing|unknown   (one line)
 //!   MADOS_SESSION_OK type=wayland class=user desktop=… user=…   (or MADOS_SESSION_NONE)
 //!   MADOS_APPS terminal=ok files=ok browser=ok settings=ok audio=ok
 //!                                                        (dev images only; relayed
@@ -24,6 +25,10 @@ use std::time::{Duration, Instant};
 const SYSTEMCTL: &str = "/usr/bin/systemctl";
 const JOURNALCTL: &str = "/usr/bin/journalctl";
 const STAT: &str = "/usr/bin/stat";
+/// greenboot's health check (automatic rollback, ADR-004) and the GRUB
+/// configuration whose boot counter makes the rollback happen.
+const GREENBOOT_UNIT: &str = "greenboot-healthcheck.service";
+const GRUB_CFG: &str = "/boot/grub2/grub.cfg";
 /// Account database files and the SELinux type Fedora's policy gives them
 /// (file_contexts). Anaconda once left some as etc_t (CI runs #15, #19);
 /// mados-account-labels.service restores them at boot.
@@ -106,8 +111,29 @@ pub fn run(args: &[&str]) -> i32 {
             .unwrap_or_default();
         label_summary(&out)
     };
+    // is-system-running --wait above has waited for the health check, which
+    // is part of startup.
+    let greenboot = greenboot_state(
+        &systemctl(&[
+            "show",
+            "-p",
+            "LoadState",
+            "-p",
+            "UnitFileState",
+            "-p",
+            "ActiveState",
+            GREENBOOT_UNIT,
+        ])
+        .unwrap_or_default(),
+    );
+    let grub = match std::fs::read_to_string(GRUB_CFG) {
+        Ok(cfg) if cfg.contains("boot_counter") => "ok",
+        Ok(_) => "missing",
+        Err(_) => "unknown",
+    };
     println!(
-        "MADOS_BOOT_OK version={} build={build} kernel={} selinux={selinux} labels={labels} state={state} failed={}",
+        "MADOS_BOOT_OK version={} build={build} kernel={} selinux={selinux} labels={labels} state={state} failed={} \
+         greenboot={greenboot} grub={grub}",
         product.version.full(),
         kernel.trim(),
         if failed.is_empty() { "none" } else { &failed }
@@ -145,6 +171,30 @@ pub fn selinux_mode(enforce: Option<&str>) -> &'static str {
         Some("0") => "permissive",
         Some(_) => "unknown",
         None => "disabled",
+    }
+}
+
+/// Outcome of this boot's greenboot health check, from
+/// `systemctl show -p LoadState -p UnitFileState -p ActiveState`.
+pub fn greenboot_state(show: &str) -> String {
+    let get = |key: &str| {
+        show.lines()
+            .find_map(|l| l.strip_prefix(key).and_then(|v| v.strip_prefix('=')))
+            .unwrap_or("")
+            .trim()
+    };
+    match (get("LoadState"), get("UnitFileState"), get("ActiveState")) {
+        ("loaded", _, "active") => "green".into(),
+        ("loaded", _, "failed") => "red".into(),
+        ("loaded", "enabled", other) => {
+            if other.is_empty() {
+                "unknown".into()
+            } else {
+                other.into()
+            }
+        }
+        ("loaded", _, _) => "off".into(),
+        _ => "absent".into(),
     }
 }
 
@@ -255,6 +305,20 @@ mod tests {
         assert_eq!(super::selinux_mode(Some("1\n")), "enforcing");
         assert_eq!(super::selinux_mode(Some("0")), "permissive");
         assert_eq!(super::selinux_mode(None), "disabled");
+    }
+
+    #[test]
+    fn greenboot_states() {
+        let show = |load: &str, file: &str, active: &str| {
+            super::greenboot_state(&format!(
+                "LoadState={load}\nUnitFileState={file}\nActiveState={active}\n"
+            ))
+        };
+        assert_eq!(show("loaded", "enabled", "active"), "green");
+        assert_eq!(show("loaded", "enabled", "failed"), "red");
+        assert_eq!(show("loaded", "enabled", "activating"), "activating");
+        assert_eq!(show("loaded", "disabled", "inactive"), "off");
+        assert_eq!(show("not-found", "", "inactive"), "absent");
     }
 
     #[test]
