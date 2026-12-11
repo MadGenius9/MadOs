@@ -41,7 +41,7 @@ MadOS uses **bootc (OSTree)** deployments (ADR-001):
 | Check for updates from Settings (`CheckForUpdate`, bootc `cachedUpdate`) | implemented; polkit `org.mados.system.updates.check` (active user) |
 | Install update from Settings (`StartUpdate` → `bootc upgrade`, staged for next boot, never auto-reboots) | implemented; polkit `org.mados.system.updates.apply` (admin auth); verified against a simulated bootc, unverified on a real bootc system |
 | Roll back from Settings (`StartRollback` → `bootc rollback`) | implemented; same polkit action; same verification status |
-| Automatic rollback when a new deployment fails its health check | implemented with greenboot (see *Automatic rollback* below); `make rollback-test` proves it in a VM |
+| Automatic rollback when a new deployment fails its health check | implemented with greenboot (see *Automatic rollback* below); **verified in a VM, CI run #54** (`make rollback-test`) |
 | Published images (CI, `master`, after the smoke test) | implemented; waits for the signing key and secrets, unverified on ghcr.io |
 | Signed images / signature policy | implemented: CI signs every push; images built with the public key require signatures for `UPDATE_IMAGE_REF`. Verified against a local registry with Fedora 44's containers/image (skopeo 1.22): signed accepted, unsigned and wrong-key rejected. `bootc upgrade` itself is unverified |
 
@@ -135,7 +135,10 @@ health check (greenboot-healthcheck.service, before boot-complete.target)
 
 **Verification.** `make rollback-test` (docs/development/testing.md) stages
 a copy of the running deployment whose health check fails, and checks that
-the VM returns to the good deployment by itself.
+the VM returns to the good deployment by itself. CI run #54 (KVM, UEFI): the
+broken deployment was marked red on 4 boots, greenboot ran `bootc rollback`,
+and the good deployment booted green with no failed units, 272 s after
+staging. The smoke test of the same build reported `greenboot=green grub=ok`.
 
 **Limits.**
 - A deployment that never reaches the health check (kernel panic, hang in
