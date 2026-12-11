@@ -747,6 +747,8 @@ dependencies = [
 name = "mados-api"
 version = "0.1.0"
 dependencies = [
+ "async-channel",
+ "blocking",
  "mados-core",
  "serde",
  "serde_json",
