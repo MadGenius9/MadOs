@@ -44,6 +44,7 @@ are **not** presented as MadOS technology.
 | IPC, authorization | D-Bus (dbus-broker), polkit | Fedora | MadOS interfaces and actions |
 | Networking | NetworkManager | Fedora | used by mados-ai (Wi-Fi radio) |
 | Bluetooth | BlueZ | Fedora | used by mados-ai (adapter power) |
+| Power management | UPower, tuned-ppd (power-profiles API), PowerDevil | Fedora / KDE | read and set by MadOS Settings (`mados_api::power`) |
 | Audio | PipeWire, WirePlumber | Fedora | volume/mute via `mados-audio` (PulseAudio-compatible API) |
 | Desktop session | KDE Plasma 6, KWin, Plasma Login Manager | Fedora Kinoite | temporary bootstrap; MadOS defaults applied |
 | Terminal | Konsole | KDE | used as-is in 0.1 |
@@ -134,6 +135,7 @@ service's own D-Bus API is used directly, which already enforces polkit):
 | Audio | PipeWire (`pipewire-pulse`) | **done for output volume/mute**: `mados-audio` uses PipeWire's PulseAudio-compatible client API (libpulse) as the user; output selection and input later |
 | Displays, brightness | sysfs DRM + logind `SetBrightness` | **done for outputs + brightness**: `mados_api::display`, shared by Settings and mados-ai; modes/arrangement belong to the compositor (KWin), later |
 | Power, reboot, shutdown | **org.mados.System1** → logind | done |
+| Battery, power mode, idle timeouts | UPower, power-profiles API (tuned-ppd), PowerDevil | **done**: `mados_api::power` reads the battery from UPower, switches profiles through the power-profiles API (its polkit action `org.freedesktop.UPower.PowerProfiles.switch-profile`, allowed for the active session), and writes the user's own PowerDevil idle timeouts (`~/.config/powerdevilrc`, the keys KDE's power module writes) before asking PowerDevil to reload over the session bus; no privileges involved |
 | Updates | **org.mados.System1** → bootc | **done**: status, check, stage, rollback (progress reporting later) |
 | Storage info | mados-core (unprivileged statvfs) | done |
 | System info | mados-core / org.mados.System1 | done |
@@ -172,7 +174,11 @@ via `mados-audio`; device choice and input still delegated to KDE),
 roles; account changes still delegated to KDE), **Applications** (installed
 apps from desktop entries: system image, system and user Flatpaks;
 "Get Apps", "Browse Games" and "Get Steam" open Discover, ADR-007),
-**Storage**, **Power** (restart/shut down through mados-daemon), **Updates**
+**Storage**, **Power** (battery charge, state, time left and health from
+UPower; power mode through the power-profiles API; dim, screen-off and sleep
+timeouts plugged in and on battery, saved as the user's PowerDevil settings;
+restart/shut down through mados-daemon; lid and power-button actions still
+delegated to KDE), **Updates**
 (status, check, install, roll back, restart — through mados-daemon),
 **Assistant**, **Privacy** (assistant provider and where requests are
 processed, read from the running assistant). Every category now shows real data. Within each page, what MadOS Settings
