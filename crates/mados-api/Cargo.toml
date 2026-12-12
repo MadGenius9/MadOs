@@ -12,6 +12,8 @@ mados-core.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 zbus.workspace = true
+async-channel.workspace = true
 
 [dev-dependencies]
 tempfile.workspace = true
+blocking.workspace = true
