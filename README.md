@@ -45,6 +45,10 @@ KDE Plasma (Fedora Kinoite) as a temporary bootstrap, and this README says so.
   session, that the terminal, file manager, browser and MadOS Settings
   start, that audio hardware and a PipeWire sink are present, and that
   MadOS's system service and assistant work on the real system.
+- **Automatic rollback** (run #54): an update that fails the boot health
+  check (greenboot + `madosctl health-check`) is retried and then rolled
+  back; `make rollback-test` staged a deliberately broken update in a VM and
+  the VM returned to the working version by itself.
 - `make build`, `make test`: fmt/clippy clean, 57 Rust tests, 174 static
   configuration checks, reproducibility check of generated files, QEMU
   harness self-test.
@@ -83,7 +87,7 @@ AccountsService, PipeWire and bootc.
 
 ### Not implemented yet
 
-Account setup during install, automatic rollback, published update images
+Account setup during install, published update images
 (signed publishing is ready and waits for the signing key, so "Check for
 Updates" has nothing to find yet), hidden and
 enterprise (802.1X) Wi-Fi networks, pairing Bluetooth devices, choosing sound devices, display

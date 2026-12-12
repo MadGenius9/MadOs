@@ -9,6 +9,7 @@
 | Harness self-test | `make test-harness` | needs QEMU + OVMF (KVM optional), cpio, file, static busybox | boots a real Linux kernel with a busybox initramfs that emits the MadOS markers; proves the QEMU/UEFI invocation, serial capture, QMP screenshots and shutdown detection |
 | Image build | `make image disk` | Fedora network access + root podman | the image builds and passes `bootc container lint` |
 | VM smoke | `make smoke` | needs a built disk; KVM strongly recommended | see below |
+| Rollback | `make rollback-test` | needs a built dev disk; KVM strongly recommended | a deliberately broken update is rolled back automatically (see below) |
 
 `make test` runs lint, unit, config and harness layers.
 
@@ -25,6 +26,10 @@ copy-on-write overlay) and checks:
    - **labels** — the marker's `labels=` field must be `ok`: `/etc/passwd`,
      `group`, `shadow`, `gshadow` and `.pwd.lock` carry the SELinux types
      the policy expects (otherwise it lists `file:type` pairs).
+   - **health** — `greenboot=green` (this boot passed greenboot's health
+     check, including `madosctl health-check`) and `grub=ok`
+     (`/boot/grub2/grub.cfg` counts boots, which the automatic rollback
+     needs; ADR-004).
 3. **session** — `MADOS_SESSION_OK`: logind reports an active Wayland/X11 user
    session owned by the development user `mados` (`--expect-user`; dev images
    autologin through Plasma Login Manager). A session of any other user —
@@ -70,13 +75,39 @@ Marker format (contract between `apps/madosctl/src/boot_report.rs` and the
 harness):
 
 ```
-MADOS_BOOT_OK version=0.1.0-dev build=<id> kernel=<release> selinux=enforcing labels=ok state=running failed=none
+MADOS_BOOT_OK version=0.1.0-dev build=<id> kernel=<release> selinux=enforcing labels=ok state=running failed=none greenboot=green grub=ok
 MADOS_SESSION_OK type=wayland class=user desktop=KDE user=mados
 MADOS_SESSION_NONE reason=timeout
 MADOS_APPS terminal=ok files=ok browser=ok settings=ok audio=ok daemon=ok bootc=ok assistant=ok first_run=running kde_welcome=absent defaults=ok
 MADOS_APPS_NONE reason=timeout
 MADOS_SHUTDOWN
 ```
+
+## Rollback test (`make rollback-test`)
+
+`tests/smoke/rollback_test.py` boots the newest dev `out/*.qcow2` with the
+system credential `mados.rollback-test` (SMBIOS type 11). Only then does the
+dev-only `mados-rollback-test.service` run (`/usr/libexec/mados/rollback-test`),
+and the guest drives the test, reporting `MADOS_ROLLBACK_TEST` lines on the
+serial console:
+
+1. **healthy** — first boot: greenboot's health check passed and
+   `/boot/grub2/grub.cfg` counts boots.
+2. **staged** — `rpm-ostree kargs --append=mados.test_broken_update=1`
+   stages a copy of the running deployment whose health check fails (the
+   dev-only greenboot check `90-mados-test-broken-update.sh`), playing a
+   broken update, and the VM reboots into it (`phase=staged`).
+3. **rollback** — greenboot marks those boots red and reboots
+   (`GREENBOOT_MAX_BOOT_ATTEMPTS`, 3), then runs `bootc rollback`; the
+   good deployment boots again and the guest prints `result=pass` when the
+   booted deployment is the good one, the broken one is the rollback, no
+   rollback is queued, and the journal shows red boots and the rollback.
+   - **restored** — the restored system finishes booting: `greenboot=green`
+     and no failed units.
+4. **shutdown** — ACPI power button; QEMU exits with status 0.
+
+The result is in `out/rollback/report.json`. It takes several boots (about
+6–10 minutes with KVM). CI runs it after the smoke test, before publishing.
 
 ## Installer ISO test (`make iso-test`)
 
