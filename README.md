@@ -72,7 +72,9 @@ KDE Plasma (Fedora Kinoite) as a temporary bootstrap, and this README says so.
   NetworkManager/BlueZ; switches always show the service's real state,
   refusals shown as "Not authorized."; Wi-Fi scan, network list, joining
   open, saved and password-protected networks, a wrong password asking
-  again and not being kept), Sound (real PulseAudio test server,
+  again and not being kept; Bluetooth search, pairing through each kind of
+  prompt (PIN code, passkey, confirm a code, type a code on a keyboard),
+  cancel, wrong PIN, connect, disconnect and forget), Sound (real PulseAudio test server,
   cross-checked with `pactl`), Display (sysfs; brightness via logind,
   mock-tested), Power (mock UPower, power-profiles service and PowerDevil:
   battery on a laptop and none on a desktop VM, switching the power mode and
@@ -93,7 +95,7 @@ AccountsService, PipeWire, UPower, tuned-ppd, PowerDevil and bootc.
 Account setup during install, published update images
 (signed publishing is ready and waits for the signing key, so "Check for
 Updates" has nothing to find yet), hidden and
-enterprise (802.1X) Wi-Fi networks, pairing Bluetooth devices, choosing sound devices, display
+enterprise (802.1X) Wi-Fi networks, choosing sound devices, display
 modes and adding users in MadOS Settings (each page says so and opens the
 KDE module), assistant model providers, MadOS shell, file manager and
 terminal (Dolphin and Konsole are used).

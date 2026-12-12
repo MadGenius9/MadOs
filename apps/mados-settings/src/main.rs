@@ -5,6 +5,7 @@
 //! API on D-Bus (mados-daemon, mados-ai). It never runs privileged commands.
 
 mod bg;
+mod bluetooth;
 mod pages;
 mod widgets;
 
@@ -84,7 +85,7 @@ fn build(app: &gtk::Application) -> gtk::Stack {
     // Order follows docs/architecture/overview.md (Settings categories).
     add("about", "About", pages::about(&product));
     add("network", "Network & Wi-Fi", pages::network());
-    add("bluetooth", "Bluetooth", pages::bluetooth());
+    add("bluetooth", "Bluetooth", bluetooth::page());
     add("display", "Display", pages::display());
     add("sound", "Sound", pages::sound());
     add("power", "Power", pages::power());

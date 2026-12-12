@@ -43,7 +43,7 @@ are **not** presented as MadOS technology.
 | Init, sessions | systemd, logind | Fedora | MadOS units and markers |
 | IPC, authorization | D-Bus (dbus-broker), polkit | Fedora | MadOS interfaces and actions |
 | Networking | NetworkManager | Fedora | used by mados-ai (Wi-Fi radio) |
-| Bluetooth | BlueZ | Fedora | used by mados-ai (adapter power) |
+| Bluetooth | BlueZ | Fedora | used by Settings (power, search, pairing) and mados-ai |
 | Power management | UPower, tuned-ppd (power-profiles API), PowerDevil | Fedora / KDE | read and set by MadOS Settings (`mados_api::power`) |
 | Audio | PipeWire, WirePlumber | Fedora | volume/mute via `mados-audio` (PulseAudio-compatible API) |
 | Desktop session | KDE Plasma 6, KWin, Plasma Login Manager | Fedora Kinoite | temporary bootstrap; MadOS defaults applied |
@@ -131,7 +131,7 @@ service's own D-Bus API is used directly, which already enforces polkit):
 | Area | Owner today | MadOS API plan |
 |---|---|---|
 | Wi-Fi, networking | NetworkManager D-Bus | **done for status, radio and joining networks** (scan, list, connect with password; saved profiles reused): `mados_api::network` is the single client used by Settings and mados-ai (NM polkit applies to the user: `wifi.scan`, `network-control`, `settings.modify.*`) |
-| Bluetooth | BlueZ D-Bus | **done for status + adapter power**: `mados_api::bluetooth`, shared by Settings and mados-ai |
+| Bluetooth | BlueZ D-Bus | **done for status, adapter power, search, pairing, connect and forget**: `mados_api::bluetooth`, shared by Settings and mados-ai. BlueZ needs no polkit for these; its D-Bus policy lets the logged-in user call it. For pairing, Settings serves its own `org.bluez.Agent1` (`mados_api::bluetooth::Agent`) on its connection and registers it as a *non-default* agent: BlueZ sends a pairing to the agent of the connection that called `Pair`, so PIN/passkey prompts for pairings started in Settings appear in Settings, while pairings started by remote devices keep going to the desktop's default agent (KDE bluedevil). The agent answers only for the device the user is pairing |
 | Audio | PipeWire (`pipewire-pulse`) | **done for output volume/mute**: `mados-audio` uses PipeWire's PulseAudio-compatible client API (libpulse) as the user; output selection and input later |
 | Displays, brightness | sysfs DRM + logind `SetBrightness` | **done for outputs + brightness**: `mados_api::display`, shared by Settings and mados-ai; modes/arrangement belong to the compositor (KWin), later |
 | Power, reboot, shutdown | **org.mados.System1** → logind | done |
@@ -165,8 +165,10 @@ listing and joining open, WPA/WPA2/WPA3 Personal and Enhanced Open networks
 with a password prompt, all authorized by NetworkManager's polkit; a profile
 created for a failed attempt is deleted so a wrong password is not kept;
 hidden and enterprise networks still delegated to KDE),
-**Bluetooth** (BlueZ adapter state, paired/connected devices, adapter power;
-pairing still delegated to KDE), **Display** (connected outputs and preferred
+**Bluetooth** (BlueZ adapter power; paired devices with connect, disconnect
+and forget; searching for nearby devices and pairing with PIN code, passkey,
+code confirmation and type-on-keyboard prompts; paired devices are trusted so
+they reconnect; advanced options still delegated to KDE), **Display** (connected outputs and preferred
 modes from sysfs; backlight slider through logind `SetBrightness`; modes and
 arrangement still delegated to KDE), **Sound** (output devices, volume, mute
 via `mados-audio`; device choice and input still delegated to KDE),
