@@ -45,6 +45,10 @@ KDE Plasma (Fedora Kinoite) as a temporary bootstrap, and this README says so.
   session, that the terminal, file manager, browser and MadOS Settings
   start, that audio hardware and a PipeWire sink are present, and that
   MadOS's system service and assistant work on the real system.
+- **Automatic rollback** (run #54): an update that fails the boot health
+  check (greenboot + `madosctl health-check`) is retried and then rolled
+  back; `make rollback-test` staged a deliberately broken update in a VM and
+  the VM returned to the working version by itself.
 - `make build`, `make test`: fmt/clippy clean, 57 Rust tests, 174 static
   configuration checks, reproducibility check of generated files, QEMU
   harness self-test.
@@ -72,7 +76,10 @@ KDE Plasma (Fedora Kinoite) as a temporary bootstrap, and this README says so.
   prompt (PIN code, passkey, confirm a code, type a code on a keyboard),
   cancel, wrong PIN, connect, disconnect and forget), Sound (real PulseAudio test server,
   cross-checked with `pactl`), Display (sysfs; brightness via logind,
-  mock-tested), Users (mock AccountsService), Applications (desktop entries),
+  mock-tested), Power (mock UPower, power-profiles service and PowerDevil:
+  battery on a laptop and none on a desktop VM, switching the power mode and
+  a refusal reverting it, screen and sleep timeouts written to
+  `powerdevilrc` and PowerDevil asked to reload), Users (mock AccountsService), Applications (desktop entries),
   Updates (check → install → pending restart, simulated bootc), Privacy
   (read from the running assistant).
 - First-run welcome window: shown once per user, then never again.
@@ -81,11 +88,11 @@ KDE Plasma (Fedora Kinoite) as a temporary bootstrap, and this README says so.
 
 On the booted image: the state-changing actions of MadOS services (the smoke
 test only exercises read-only calls) against the *real* polkit, logind, NetworkManager, BlueZ,
-AccountsService, PipeWire and bootc.
+AccountsService, PipeWire, UPower, tuned-ppd, PowerDevil and bootc.
 
 ### Not implemented yet
 
-Account setup during install, automatic rollback, published update images
+Account setup during install, published update images
 (signed publishing is ready and waits for the signing key, so "Check for
 Updates" has nothing to find yet), hidden and
 enterprise (802.1X) Wi-Fi networks, choosing sound devices, display

@@ -44,6 +44,7 @@ are **not** presented as MadOS technology.
 | IPC, authorization | D-Bus (dbus-broker), polkit | Fedora | MadOS interfaces and actions |
 | Networking | NetworkManager | Fedora | used by mados-ai (Wi-Fi radio) |
 | Bluetooth | BlueZ | Fedora | used by Settings (power, search, pairing) and mados-ai |
+| Power management | UPower, tuned-ppd (power-profiles API), PowerDevil | Fedora / KDE | read and set by MadOS Settings (`mados_api::power`) |
 | Audio | PipeWire, WirePlumber | Fedora | volume/mute via `mados-audio` (PulseAudio-compatible API) |
 | Desktop session | KDE Plasma 6, KWin, Plasma Login Manager | Fedora Kinoite | temporary bootstrap; MadOS defaults applied |
 | Terminal | Konsole | KDE | used as-is in 0.1 |
@@ -64,7 +65,7 @@ are **not** presented as MadOS technology.
 | **mados-ai** | partial (architecture + rule-based provider) | `services/mados-ai`; see [ADR-003](ADR-003-mados-ai.md) |
 | **mados-settings** | partial | `apps/mados-settings` (GTK 4); see "Settings" below |
 | **mados-about** | implemented | the About page of mados-settings (`mados-settings --page=about`), `madosctl about` |
-| **mados-update** | partial | check/install/roll back via mados-daemon + Settings; signed publishing in CI (waits for the signing key) and signature policy in the image; no automatic rollback yet; see [ADR-004](ADR-004-updates.md) |
+| **mados-update** | partial | check/install/roll back via mados-daemon + Settings; signed publishing in CI (waits for the signing key) and signature policy in the image; automatic rollback of updates that fail the boot health check (greenboot + `madosctl health-check`); see [ADR-004](ADR-004-updates.md) |
 | **mados-session** | partial | Plasma session + MadOS defaults (look-and-feel, accent, wallpaper) from `scripts/stage-system.py`; dev autologin |
 | **mados-shell** | not started | Plasma is the shell until M9; see [ADR-002](ADR-002-desktop-bootstrap.md) |
 | **mados-files** | not started | Dolphin is used |
@@ -134,6 +135,7 @@ service's own D-Bus API is used directly, which already enforces polkit):
 | Audio | PipeWire (`pipewire-pulse`) | **done for output volume/mute**: `mados-audio` uses PipeWire's PulseAudio-compatible client API (libpulse) as the user; output selection and input later |
 | Displays, brightness | sysfs DRM + logind `SetBrightness` | **done for outputs + brightness**: `mados_api::display`, shared by Settings and mados-ai; modes/arrangement belong to the compositor (KWin), later |
 | Power, reboot, shutdown | **org.mados.System1** → logind | done |
+| Battery, power mode, idle timeouts | UPower, power-profiles API (tuned-ppd), PowerDevil | **done**: `mados_api::power` reads the battery from UPower, switches profiles through the power-profiles API (its polkit action `org.freedesktop.UPower.PowerProfiles.switch-profile`, allowed for the active session), and writes the user's own PowerDevil idle timeouts (`~/.config/powerdevilrc`, the keys KDE's power module writes) before asking PowerDevil to reload over the session bus; no privileges involved |
 | Updates | **org.mados.System1** → bootc | **done**: status, check, stage, rollback (progress reporting later) |
 | Storage info | mados-core (unprivileged statvfs) | done |
 | System info | mados-core / org.mados.System1 | done |
@@ -174,7 +176,11 @@ via `mados-audio`; device choice and input still delegated to KDE),
 roles; account changes still delegated to KDE), **Applications** (installed
 apps from desktop entries: system image, system and user Flatpaks;
 "Get Apps", "Browse Games" and "Get Steam" open Discover, ADR-007),
-**Storage**, **Power** (restart/shut down through mados-daemon), **Updates**
+**Storage**, **Power** (battery charge, state, time left and health from
+UPower; power mode through the power-profiles API; dim, screen-off and sleep
+timeouts plugged in and on battery, saved as the user's PowerDevil settings;
+restart/shut down through mados-daemon; lid and power-button actions still
+delegated to KDE), **Updates**
 (status, check, install, roll back, restart — through mados-daemon),
 **Assistant**, **Privacy** (assistant provider and where requests are
 processed, read from the running assistant). Every category now shows real data. Within each page, what MadOS Settings

@@ -3,10 +3,11 @@
 #   checks  every push/PR: fmt, clippy, unit + D-Bus integration tests, config
 #           validation, reproducibility check, VM-harness self-test.
 #   image   pushes to master and manual runs: builds the bootable container,
-#           converts it to qcow2, boots it under KVM and runs the smoke test.
+#           converts it to qcow2, boots it under KVM and runs the smoke test
+#           and the rollback test.
 #           Optionally builds the experimental installer ISO.
 #
-#   publish pushes to master, after a passing smoke test: pushes the image,
+#   publish pushes to master, after passing smoke and rollback tests: pushes the image,
 #           signed, to UPDATE_IMAGE_REF (image/config.env) on ghcr.io. Skipped
 #           until the signing secrets and public key exist
 #           (docs/development/publishing.md). Nothing else is published.
@@ -149,7 +150,20 @@ jobs:
             echo "::endgroup::"
           fi
 
-      # Only what passed the smoke test, only from master, only signed. The
+      # Stages a deliberately broken update in a VM and checks that greenboot
+      # rolls the system back to the working version (ADR-004).
+      - name: Rollback test (a failing update is rolled back)
+        run: make rollback-test
+
+      - name: Rollback test highlights
+        if: always()
+        run: |
+          if [ -f out/rollback/serial.log ]; then
+            grep -a -E "MADOS_ROLLBACK_TEST|MADOS_BOOT_OK|greenboot|Greenboot|Rebooting|Welcome to" out/rollback/serial.log \
+              | cut -c1-240 | tail -60 || true
+          fi
+
+      # Only what passed the smoke and rollback tests, only from master, only signed. The
       # registry login is the workflow's own GITHUB_TOKEN; the signing key is a
       # repository secret (docs/development/publishing.md).
       - name: Publish signed image
@@ -220,6 +234,10 @@ jobs:
           cp out/*.sha256 out/build-id out/image-ref out/published-ref results/ 2>/dev/null || true
           cp out/smoke/report.json out/smoke/serial.log out/smoke/qemu.log \
              out/smoke/screen.* results/ 2>/dev/null || true
+          if [ -d out/rollback ]; then
+            mkdir -p results/rollback
+            cp out/rollback/report.json out/rollback/serial.log out/rollback/qemu.log results/rollback/ 2>/dev/null || true
+          fi
           if [ -d out/iso-install ]; then
             mkdir -p results/iso-install
             cp out/iso-install/serial.log results/iso-install/install-serial.log 2>/dev/null || true

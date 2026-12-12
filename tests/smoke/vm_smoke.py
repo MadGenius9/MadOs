@@ -9,6 +9,8 @@ Boots an image in QEMU (UEFI) and checks, in order:
      selinux    SELinux is enforcing (from the marker's selinux= field)
      labels     account database files (passwd, shadow, ...) carry the SELinux
                 types the policy expects (the marker's labels= field)
+     health     greenboot's boot health check passed and GRUB counts boots,
+                so a failing update would be rolled back (ADR-004)
   3. session    MADOS_SESSION_OK: an active Wayland/X11 user session of the
                 development user (--expect-user)
      apps       MADOS_APPS (dev images): terminal, file manager, browser and
@@ -213,6 +215,14 @@ def run(ns: argparse.Namespace) -> int:
             report.add("labels", "skip", "image predates the label check" if labels is None else "SELinux disabled")
         else:
             report.add("labels", "pass" if labels == "ok" else "fail", f"labels={labels}")
+        # Automatic rollback (ADR-004): greenboot's health check passed and the
+        # GRUB configuration counts boots (tests/smoke/rollback_test.py proves
+        # the rollback itself).
+        gb, grub = boot.get("greenboot"), boot.get("grub")
+        if gb is None:
+            report.add("health", "skip", "image predates the boot health check")
+        else:
+            report.add("health", "pass" if (gb, grub) == ("green", "ok") else "fail", f"greenboot={gb} grub={grub}")
         boot_end = m.end()
 
         # 3. graphical session

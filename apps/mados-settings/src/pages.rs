@@ -5,6 +5,7 @@ use crate::bg;
 use crate::widgets::{self, InfoGrid};
 use gtk::glib;
 use gtk::prelude::*;
+use mados_api::power;
 use mados_api::{AssistantProxyBlocking, AssistantReply, ReplyStatus, SystemProxyBlocking, UpdateStatus};
 use mados_core::store::{self, StoreView};
 use mados_core::sysinfo::{self, format_bytes, SessionEnv};
@@ -208,12 +209,177 @@ pub fn storage() -> gtk::Widget {
 
 // ---------------------------------------------------------------- Power
 
-pub fn power() -> gtk::Widget {
-    let (root, content) = widgets::page(
-        "Power",
-        Some("Restart and shut down go through the system service and are authorized by polkit."),
+type LoadFn = Rc<dyn Fn()>;
+
+/// Everything the Power page shows, read off the UI thread.
+struct PowerRead {
+    battery: zbus::Result<Option<power::Battery>>,
+    profiles: zbus::Result<Option<power::PowerProfiles>>,
+    platform: power::Platform,
+    /// Idle settings on AC and on battery, with the file they come from.
+    idle: Option<(std::path::PathBuf, power::IdleSettings, power::IdleSettings)>,
+}
+
+fn read_power() -> PowerRead {
+    let (battery, profiles, platform) = match bg::system_bus() {
+        Ok(conn) => zbus::block_on(async {
+            (
+                power::battery(conn.inner()).await,
+                power::power_profiles(conn.inner()).await,
+                power::platform(conn.inner()).await,
+            )
+        }),
+        Err(e) => (Err(e.clone()), Err(e), power::Platform::default()),
+    };
+    let idle = power::powerdevil_config().map(|rc| {
+        let ac = power::idle_settings(&rc, power::PowerSource::Ac, platform);
+        let bat = power::idle_settings(&rc, power::PowerSource::Battery, platform);
+        (rc, ac, bat)
+    });
+    PowerRead {
+        battery,
+        profiles,
+        platform,
+        idle,
+    }
+}
+
+/// Idle timeout choices (seconds; `None` = never).
+const IDLE_CHOICES: [Option<u32>; 9] = [
+    None,
+    Some(60),
+    Some(120),
+    Some(300),
+    Some(600),
+    Some(900),
+    Some(1800),
+    Some(3600),
+    Some(7200),
+];
+
+fn idle_label(after: Option<u32>) -> String {
+    match after {
+        None => "Never".into(),
+        Some(s) if s % 3600 == 0 => format!("After {} h", s / 3600),
+        Some(s) if s >= 60 => format!("After {} min", s / 60),
+        Some(s) => format!("After {s} s"),
+    }
+}
+
+fn degraded_reason(reason: &str) -> String {
+    match reason {
+        "high-operating-temperature" => "Performance is reduced because the computer is hot.".into(),
+        "lap-detected" => "Performance is reduced because the computer is on a lap.".into(),
+        other => format!("Performance is reduced ({other})."),
+    }
+}
+
+fn section(content: &gtk::Box, title: &str) {
+    content.append(
+        &gtk::Label::builder()
+            .label(title)
+            .xalign(0.0)
+            .css_classes(["heading"])
+            .margin_top(8)
+            .build(),
     );
+}
+
+fn card() -> gtk::Box {
+    gtk::Box::builder()
+        .orientation(gtk::Orientation::Vertical)
+        .spacing(8)
+        .css_classes(["card"])
+        .build()
+}
+
+/// A drop-down of idle timeouts showing `current`, which is added to the
+/// choices when it is not one of them (set elsewhere, e.g. in KDE's settings).
+fn idle_dropdown(current: Option<u32>) -> (gtk::DropDown, Vec<Option<u32>>) {
+    let mut values: Vec<Option<u32>> = IDLE_CHOICES.to_vec();
+    if !values.contains(&current) {
+        values.push(current);
+        values.sort_by_key(|v| v.unwrap_or(0));
+    }
+    let labels: Vec<String> = values.iter().map(|v| idle_label(*v)).collect();
+    let labels: Vec<&str> = labels.iter().map(String::as_str).collect();
+    let dd = gtk::DropDown::from_strings(&labels);
+    let pos = values.iter().position(|v| *v == current).unwrap_or(0);
+    dd.set_selected(pos as u32);
+    (dd, values)
+}
+
+pub fn power() -> gtk::Widget {
+    let (root, content) = widgets::page("Power", None);
+
+    section(&content, "Battery");
+    let battery_card = card();
+    let level = gtk::LevelBar::builder()
+        .min_value(0.0)
+        .max_value(100.0)
+        .visible(false)
+        .build();
+    let battery_text = gtk::Label::builder().xalign(0.0).wrap(true).label("Reading…").build();
+    let battery_note = gtk::Label::builder()
+        .xalign(0.0)
+        .wrap(true)
+        .css_classes(["dim-label"])
+        .visible(false)
+        .build();
+    battery_card.append(&battery_text);
+    battery_card.append(&level);
+    battery_card.append(&battery_note);
+    content.append(&battery_card);
+
+    section(&content, "Power Mode");
+    let mode_card = card();
+    let modes = gtk::Box::new(gtk::Orientation::Horizontal, 0);
+    modes.add_css_class("linked");
+    let mode_note = gtk::Label::builder()
+        .xalign(0.0)
+        .wrap(true)
+        .css_classes(["dim-label"])
+        .build();
+    mode_card.append(&modes);
+    mode_card.append(&mode_note);
+    content.append(&mode_card);
+
+    section(&content, "Screen and Sleep");
+    let idle_card = card();
+    let idle_grid = gtk::Grid::builder().column_spacing(16).row_spacing(8).build();
+    let idle_note = gtk::Label::builder()
+        .xalign(0.0)
+        .wrap(true)
+        .css_classes(["dim-label"])
+        .label("When the computer is not in use.")
+        .build();
+    idle_card.append(&idle_note);
+    idle_card.append(&idle_grid);
+    content.append(&idle_card);
+
     let status = widgets::status_label();
+    content.append(&status);
+    let kde = gtk::Button::builder()
+        .label("More in KDE System Settings")
+        .halign(gtk::Align::Start)
+        .sensitive(crate::kde_settings_available())
+        .build();
+    kde.connect_clicked(|_| {
+        let _ = std::process::Command::new(crate::KDE_SETTINGS)
+            .arg("kcm_powerdevilprofilesconfig")
+            .spawn();
+    });
+    content.append(
+        &gtk::Label::builder()
+            .label("Lid, power button and battery charge limits are set in KDE System Settings.")
+            .xalign(0.0)
+            .wrap(true)
+            .css_classes(["dim-label"])
+            .build(),
+    );
+    content.append(&kde);
+
+    section(&content, "Restart and Shut Down");
     let row = gtk::Box::new(gtk::Orientation::Horizontal, 12);
     let restart = gtk::Button::with_label("Restart…");
     let shutdown = gtk::Button::builder()
@@ -223,18 +389,43 @@ pub fn power() -> gtk::Widget {
     row.append(&restart);
     row.append(&shutdown);
     content.append(&row);
-    content.append(&status);
-    content.append(
-        &gtk::Label::builder()
-            .label(format!(
-                "Battery, suspend and power-profile settings: not yet implemented in {} Settings.",
-                product_name()
-            ))
-            .xalign(0.0)
-            .wrap(true)
-            .css_classes(["dim-label"])
-            .build(),
-    );
+    let power_status = widgets::status_label();
+    content.append(&power_status);
+
+    // Set while widgets are filled from the system's state, so that is not
+    // sent back as a change.
+    let syncing = Rc::new(std::cell::Cell::new(false));
+
+    // Filled below; the page's controls call it to re-read the system.
+    let load: Rc<RefCell<Option<LoadFn>>> = Rc::default();
+    let reload = {
+        let load = load.clone();
+        move || {
+            if let Some(f) = load.borrow().clone() {
+                f();
+            }
+        }
+    };
+    *load.borrow_mut() = Some(Rc::new({
+        let (battery_text, level, battery_note) = (battery_text.clone(), level.clone(), battery_note.clone());
+        let (modes, mode_note, idle_grid, idle_note) =
+            (modes.clone(), mode_note.clone(), idle_grid.clone(), idle_note.clone());
+        let (status, syncing, reload) = (status.clone(), syncing.clone(), reload.clone());
+        move || {
+            let (battery_text, level, battery_note) = (battery_text.clone(), level.clone(), battery_note.clone());
+            let (modes, mode_note, idle_grid, idle_note) =
+                (modes.clone(), mode_note.clone(), idle_grid.clone(), idle_note.clone());
+            let (status, syncing, reload) = (status.clone(), syncing.clone(), reload.clone());
+            bg::run(read_power, move |r| {
+                syncing.set(true);
+                let has_battery = fill_battery(&r.battery, &battery_text, &level, &battery_note);
+                fill_modes(&r.profiles, &modes, &mode_note, &status, &syncing, &reload);
+                fill_idle(&r, has_battery, &idle_grid, &idle_note, &status, &syncing);
+                syncing.set(false);
+            });
+        }
+    }));
+    reload();
 
     let act = |reboot: bool, status: gtk::Label| {
         move |btn: &gtk::Button| {
@@ -270,9 +461,264 @@ pub fn power() -> gtk::Widget {
             );
         }
     };
-    restart.connect_clicked(act(true, status.clone()));
-    shutdown.connect_clicked(act(false, status));
+    restart.connect_clicked(act(true, power_status.clone()));
+    shutdown.connect_clicked(act(false, power_status));
     root.upcast()
+}
+
+/// Fills the battery card; returns whether there is a battery.
+fn fill_battery(
+    r: &zbus::Result<Option<power::Battery>>,
+    text: &gtk::Label,
+    level: &gtk::LevelBar,
+    note: &gtk::Label,
+) -> bool {
+    match r {
+        Ok(Some(b)) => {
+            let mut parts = vec![format!("{:.0} %", b.percent)];
+            let state = match b.state.as_str() {
+                "charging" => "Charging",
+                "discharging" => "On battery",
+                "full" => "Fully charged",
+                "not charging" => "Plugged in, not charging",
+                "empty" => "Empty",
+                _ => "",
+            };
+            if !state.is_empty() {
+                parts.push(state.into());
+            }
+            match (b.time_to_empty, b.time_to_full) {
+                (Some(s), _) if b.state == "discharging" => parts.push(format!("{} left", power::format_duration(s))),
+                (_, Some(s)) if b.state == "charging" => parts.push(format!("full in {}", power::format_duration(s))),
+                _ => {}
+            }
+            text.set_label(&parts.join(" · "));
+            level.set_value(b.percent);
+            level.set_visible(true);
+            if let Some(c) = b.capacity {
+                note.set_label(&format!("Battery health: {c:.0} % of its original capacity"));
+            }
+            note.set_visible(b.capacity.is_some());
+            true
+        }
+        Ok(None) => {
+            text.set_label("No battery. This computer runs on mains power.");
+            level.set_visible(false);
+            note.set_visible(false);
+            false
+        }
+        Err(e) => {
+            text.set_label(&format!("Battery status unavailable: {}", bg::describe(e)));
+            level.set_visible(false);
+            note.set_visible(false);
+            false
+        }
+    }
+}
+
+fn clear_box(b: &gtk::Box) {
+    while let Some(child) = b.first_child() {
+        b.remove(&child);
+    }
+}
+
+fn fill_modes(
+    r: &zbus::Result<Option<power::PowerProfiles>>,
+    modes: &gtk::Box,
+    note: &gtk::Label,
+    status: &gtk::Label,
+    syncing: &Rc<std::cell::Cell<bool>>,
+    reload: &(impl Fn() + Clone + 'static),
+) {
+    let p = match r {
+        Ok(Some(p)) if !p.available.is_empty() => p,
+        Ok(_) => {
+            clear_box(modes);
+            note.set_label("Power modes are not available on this computer.");
+            return;
+        }
+        Err(e) => {
+            clear_box(modes);
+            note.set_label(&format!("Power modes unavailable: {}", bg::describe(e)));
+            return;
+        }
+    };
+    note.set_label(&p.degraded.as_deref().map(degraded_reason).unwrap_or_else(|| {
+        if p.available.iter().any(|n| n == "performance") {
+            "Power Saver uses less energy; Performance trades energy for speed.".into()
+        } else {
+            "Power Saver uses less energy.".into()
+        }
+    }));
+    // Same profiles as shown: only move the selection, so a button is never
+    // replaced while it is being clicked.
+    let mut shown = Vec::new();
+    let mut child = modes.first_child();
+    while let Some(c) = child {
+        child = c.next_sibling();
+        shown.push(c);
+    }
+    if shown
+        .iter()
+        .map(|c| c.widget_name().to_string())
+        .eq(p.available.iter().cloned())
+    {
+        for c in shown {
+            if let Ok(b) = c.downcast::<gtk::ToggleButton>() {
+                b.set_active(b.widget_name() == p.active.as_str());
+            }
+        }
+        return;
+    }
+    clear_box(modes);
+    let mut first: Option<gtk::ToggleButton> = None;
+    for name in &p.available {
+        let b = gtk::ToggleButton::with_label(power::profile_label(name));
+        b.set_widget_name(name);
+        if let Some(f) = &first {
+            b.set_group(Some(f));
+        } else {
+            first = Some(b.clone());
+        }
+        b.set_active(*name == p.active);
+        let (name, status, syncing, reload) = (name.clone(), status.clone(), syncing.clone(), reload.clone());
+        b.connect_toggled(move |b| {
+            if syncing.get() || !b.is_active() {
+                return;
+            }
+            let (name, status, reload) = (name.clone(), status.clone(), reload.clone());
+            status.set_label("");
+            bg::run(
+                move || -> zbus::Result<()> {
+                    let conn = bg::system_bus()?;
+                    zbus::block_on(power::set_power_profile(conn.inner(), &name))
+                },
+                move |res| {
+                    if let Err(e) = res {
+                        status.set_label(&format!("Could not change the power mode: {}", bg::describe(&e)));
+                        // Show the mode the service still uses.
+                        reload();
+                    }
+                },
+            );
+        });
+        modes.append(&b);
+    }
+}
+
+fn fill_idle(
+    r: &PowerRead,
+    has_battery: bool,
+    grid: &gtk::Grid,
+    note: &gtk::Label,
+    status: &gtk::Label,
+    syncing: &Rc<std::cell::Cell<bool>>,
+) {
+    while let Some(child) = grid.first_child() {
+        grid.remove(&child);
+    }
+    let Some((rc, ac, bat)) = r.idle.clone() else {
+        note.set_label("Screen and sleep settings are unavailable: no home folder.");
+        return;
+    };
+
+    let mut sources = vec![(power::PowerSource::Ac, ac, "Plugged in")];
+    if has_battery {
+        sources.push((power::PowerSource::Battery, bat, "On battery"));
+    }
+    if sources.len() > 1 {
+        for (col, (_, _, title)) in sources.iter().enumerate() {
+            grid.attach(
+                &gtk::Label::builder()
+                    .label(*title)
+                    .xalign(0.0)
+                    .css_classes(["dim-label"])
+                    .build(),
+                col as i32 + 1,
+                0,
+                1,
+                1,
+            );
+        }
+    }
+    let rows = [
+        (power::IdleAction::DimScreen, "Dim the screen"),
+        (power::IdleAction::ScreenOff, "Turn off the screen"),
+        (power::IdleAction::Sleep, "Sleep"),
+    ];
+    for (row, (action, label)) in rows.into_iter().enumerate() {
+        let row = row as i32 + 1;
+        grid.attach(
+            &gtk::Label::builder().label(label).xalign(0.0).hexpand(true).build(),
+            0,
+            row,
+            1,
+            1,
+        );
+        for (col, (source, settings, _)) in sources.iter().enumerate() {
+            let current = match action {
+                power::IdleAction::DimScreen => settings.dim_after,
+                power::IdleAction::ScreenOff => settings.screen_off_after,
+                power::IdleAction::Sleep => settings.sleep_after,
+            };
+            let (dd, values) = idle_dropdown(current);
+            if action == power::IdleAction::Sleep && !r.platform.can_suspend {
+                dd.set_sensitive(false);
+                dd.set_tooltip_text(Some("This computer cannot sleep."));
+            }
+            let (source, rc, status, syncing, note) =
+                (*source, rc.clone(), status.clone(), syncing.clone(), note.clone());
+            let platform = r.platform;
+            dd.connect_selected_notify(move |dd| {
+                if syncing.get() {
+                    return;
+                }
+                let Some(after) = values.get(dd.selected() as usize).copied() else {
+                    return;
+                };
+                let (rc, status, note) = (rc.clone(), status.clone(), note.clone());
+                bg::run(
+                    move || {
+                        let saved = power::set_idle(&rc, source, action, after)
+                            .map_err(|e| e.to_string())
+                            .and_then(|()| {
+                                let conn = bg::session_bus().map_err(|e| bg::describe(&e))?;
+                                zbus::block_on(power::reload_powerdevil(conn.inner())).map_err(|e| bg::describe(&e))
+                            });
+                        let ac = power::idle_settings(&rc, power::PowerSource::Ac, platform);
+                        let bat = power::idle_settings(&rc, power::PowerSource::Battery, platform);
+                        (saved, ac, bat)
+                    },
+                    move |(saved, ac, bat)| {
+                        match saved {
+                            Ok(true) => status.set_label("Saved."),
+                            Ok(false) => status.set_label("Saved. It applies when the desktop's power manager starts."),
+                            Err(e) => status.set_label(&format!("Could not save: {e}")),
+                        }
+                        note.set_label(&idle_hints(platform, &ac, has_battery.then_some(&bat)));
+                    },
+                );
+            });
+            grid.attach(&dd, col as i32 + 1, row, 1, 1);
+        }
+    }
+    note.set_label(&idle_hints(r.platform, &ac, has_battery.then_some(&bat)));
+}
+
+/// The note above the screen and sleep settings.
+fn idle_hints(platform: power::Platform, ac: &power::IdleSettings, battery: Option<&power::IdleSettings>) -> String {
+    let mut hints = vec!["When the computer is not in use.".to_string()];
+    let dims_too_late =
+        |s: &power::IdleSettings| matches!((s.dim_after, s.screen_off_after), (Some(d), Some(o)) if d >= o);
+    if dims_too_late(ac) || battery.is_some_and(dims_too_late) {
+        hints.push("The screen turns off before it would dim.".into());
+    }
+    if !platform.can_suspend {
+        hints.push("This computer cannot sleep.".into());
+    } else if platform.virtual_machine && ac.sleep_after.is_none() {
+        hints.push("Sleep is off by default in a virtual machine.".into());
+    }
+    hints.join(" ")
 }
 
 // ---------------------------------------------------------------- Updates

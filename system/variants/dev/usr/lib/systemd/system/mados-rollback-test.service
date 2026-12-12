@@ -1,0 +1,18 @@
+# DEVELOPMENT IMAGES ONLY: drives the automatic-rollback VM test
+# (tests/smoke/rollback_test.py). Runs only when the VM was started with the
+# mados.rollback-test system credential; every other boot skips it.
+# Enabled by scripts/stage-system.py.
+[Unit]
+Description=Development rollback test (mados-rollback-test)
+ConditionCredential=mados.rollback-test
+After=greenboot-healthcheck.service
+
+[Service]
+Type=oneshot
+ExecStart=/usr/libexec/mados/rollback-test
+StandardOutput=journal+console
+SyslogIdentifier=mados-rollback-test
+NoNewPrivileges=yes
+
+[Install]
+WantedBy=multi-user.target
