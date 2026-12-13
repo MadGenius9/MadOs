@@ -71,7 +71,7 @@ async fn assistant(bus: &PrivateBus) -> Assistant<LiveOps> {
         session_env: SessionEnv::default(),
         session_bus: Some(bus.client().await),
     };
-    Assistant::new(Box::new(RulesProvider), ops)
+    Assistant::new(Arc::new(RulesProvider), ops)
 }
 
 #[test]

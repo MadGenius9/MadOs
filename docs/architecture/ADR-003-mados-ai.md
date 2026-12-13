@@ -92,9 +92,10 @@ clients see the same replies as before.
 
 ## Providers
 
-`~/.config/mados/assistant.toml`: `provider = "rules"` (default and only
-provider in 0.1). Planned providers: local model (e.g. llama.cpp-compatible
-runtime), OpenAI, Anthropic, Gemini. Requirements for adding one:
+`~/.config/mados/assistant.toml`: `provider = "rules"` (default) or
+`"claude"`, the opt-in AI brain ([ADR-009](ADR-009-ai-brain.md)). Possible
+later providers: a local model (e.g. llama.cpp-compatible runtime).
+Requirements for adding one:
 
 1. Implement `provider::Provider` returning `Option<Intent>` via
    `Intent::from_provider_json` (structured output / tool schema derived from
@@ -108,6 +109,7 @@ runtime), OpenAI, Anthropic, Gemini. Requirements for adding one:
 
 ## Consequences
 
-- Natural-language coverage in 0.1 is limited to keyword rules.
+- Natural-language coverage of the offline rules is limited to keyword
+  rules; the opt-in Claude provider (ADR-009) understands everyday sentences.
 - Adding a capability means: new `Intent` variant → capability row → executor
   arm → tests. The compiler enforces exhaustiveness.

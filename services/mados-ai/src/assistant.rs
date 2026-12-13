@@ -6,10 +6,10 @@ use crate::policy::{self, Decision};
 use crate::provider::Provider;
 use mados_api::health::Fix;
 use mados_api::{AssistantReply, ReplyAction, ReplyStatus};
-use mados_core::{log_info, log_notice};
+use mados_core::{log_info, log_notice, log_warn};
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex, RwLock};
 use std::time::{Duration, Instant};
 
 /// Pending confirmations expire after this long.
@@ -22,7 +22,9 @@ struct Pending {
 }
 
 pub struct Assistant<O: SystemOps> {
-    provider: Box<dyn Provider>,
+    provider: RwLock<Arc<dyn Provider>>,
+    /// Why the provider last failed to answer (the rules answered instead).
+    last_problem: Mutex<Option<String>>,
     ops: O,
     pending: Mutex<HashMap<String, Pending>>,
     next_id: AtomicU64,
@@ -102,21 +104,71 @@ fn unsupported_message(intent: &Intent) -> String {
 }
 
 impl<O: SystemOps> Assistant<O> {
-    pub fn new(provider: Box<dyn Provider>, ops: O) -> Self {
+    pub fn new(provider: Arc<dyn Provider>, ops: O) -> Self {
         Self {
-            provider,
+            provider: RwLock::new(provider),
+            last_problem: Mutex::new(None),
             ops,
             pending: Mutex::new(HashMap::new()),
             next_id: AtomicU64::new(1),
         }
     }
 
-    pub fn provider_name(&self) -> &str {
-        self.provider.name()
+    fn provider(&self) -> Arc<dyn Provider> {
+        self.provider.read().unwrap().clone()
+    }
+
+    pub fn provider_name(&self) -> String {
+        self.provider().name().to_string()
     }
 
     pub fn provider_is_local(&self) -> bool {
-        self.provider.is_local()
+        self.provider().is_local()
+    }
+
+    /// Switches the language provider (the AI brain on or off).
+    pub fn set_provider(&self, provider: Arc<dyn Provider>) {
+        log_info!("language provider: {}", provider.name());
+        *self.provider.write().unwrap() = provider;
+        *self.last_problem.lock().unwrap() = None;
+    }
+
+    /// Why the provider last could not answer, if it failed since it was set.
+    pub fn last_problem(&self) -> Option<String> {
+        self.last_problem.lock().unwrap().clone()
+    }
+
+    /// Text → intent. A provider that cannot answer (offline, key rejected)
+    /// falls back to the offline rules; so does one that finds no action,
+    /// since the rules may still know the phrase. Returns the intent and,
+    /// when the provider failed, why.
+    async fn interpret(&self, text: &str) -> (Option<Intent>, Option<String>) {
+        let provider = self.provider();
+        let result = if provider.is_local() {
+            provider.interpret(text)
+        } else {
+            // Network round trip: keep it off the D-Bus executor.
+            let text = text.to_string();
+            let p = provider.clone();
+            blocking::unblock(move || p.interpret(&text)).await
+        };
+        match result {
+            Ok(Some(intent)) => {
+                if !provider.is_local() {
+                    *self.last_problem.lock().unwrap() = None;
+                }
+                (Some(intent), None)
+            }
+            Ok(None) => (crate::rules::parse(text), None),
+            Err(problem) => {
+                log_warn!(
+                    "provider {} could not answer: {problem}; using the offline rules",
+                    provider.name()
+                );
+                *self.last_problem.lock().unwrap() = Some(problem.clone());
+                (crate::rules::parse(text), Some(problem))
+            }
+        }
     }
 
     /// Handles a request from `owner` (the caller's unique bus name).
@@ -124,13 +176,15 @@ impl<O: SystemOps> Assistant<O> {
         if text.len() > 2000 {
             return reply(ReplyStatus::NotUnderstood, None, None, "That request is too long.");
         }
-        let Some(intent) = self.provider.interpret(text) else {
-            return reply(
-                ReplyStatus::NotUnderstood,
-                None,
-                None,
-                "Sorry, I didn't understand. Try \"How much battery is left?\" or \"Turn Bluetooth on\".",
-            );
+        let (intent, problem) = self.interpret(text).await;
+        let Some(intent) = intent else {
+            let message = match problem {
+                Some(p) => format!(
+                    "The AI brain is not available ({p}), and the offline assistant didn't understand. Try \"How much battery is left?\" or \"Turn Bluetooth on\"."
+                ),
+                None => "Sorry, I didn't understand. Try \"How much battery is left?\" or \"Turn Bluetooth on\".".into(),
+            };
+            return reply(ReplyStatus::NotUnderstood, None, None, message);
         };
         if let Err(e) = intent.validate() {
             return reply(ReplyStatus::NotUnderstood, None, None, format!("Invalid request: {e}"));
@@ -281,15 +335,15 @@ impl<O: SystemOps> Assistant<O> {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use crate::ops::{BoxFuture, OpResult};
     use crate::provider::RulesProvider;
     use mados_api::health::{Finding, HealthReport, Severity};
-    use std::sync::Arc;
 
+    /// Records the operations it is asked to perform.
     #[derive(Default, Clone)]
-    struct FakeOps(Arc<Mutex<Vec<String>>>);
+    pub(crate) struct FakeOps(pub(crate) Arc<Mutex<Vec<String>>>);
 
     impl FakeOps {
         fn log(&self, s: &str) -> BoxFuture<'_, OpResult> {
@@ -364,8 +418,8 @@ mod tests {
         fn check_updates(&self) -> BoxFuture<'_, OpResult> {
             self.log("check-updates")
         }
-        fn set_volume(&self, _: u8) -> BoxFuture<'_, OpResult> {
-            self.log("volume")
+        fn set_volume(&self, p: u8) -> BoxFuture<'_, OpResult> {
+            self.log(&format!("volume {p}"))
         }
         fn set_muted(&self, _: bool) -> BoxFuture<'_, OpResult> {
             self.log("mute")
@@ -392,7 +446,7 @@ mod tests {
 
     fn assistant() -> (Assistant<FakeOps>, FakeOps) {
         let ops = FakeOps::default();
-        (Assistant::new(Box::new(RulesProvider), ops.clone()), ops)
+        (Assistant::new(Arc::new(RulesProvider), ops.clone()), ops)
     }
 
     fn calls(ops: &FakeOps) -> Vec<String> {

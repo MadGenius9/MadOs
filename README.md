@@ -27,6 +27,7 @@ KDE Plasma (Fedora Kinoite) as a temporary bootstrap, and this README says so.
 | Installer ISO (`bootc-generic-iso`) | **verified in a VM (CI run #19)**: the ISO builds, an unattended Anaconda install (test kickstart on an `OEMDRV` disk) completes in 393 s, and the installed system passes the full smoke test: no failed units, **SELinux enforcing**, autologin of `mados`, apps, audio, MadOS first-run window, MadOS defaults, services, network, reboot, shutdown. An interactive install through the installer's text UI (default layout: plain XFS `/`) passes the same full smoke test (CI run #45). Real hardware is untested (M8). Fixed on the way: `autovt@.service` (#9), text-login default target (#12), SELinux disabled by the installer's `selinux=0` (#13), `/etc/.pwd.lock` mislabelled by Anaconda (#15). Account-file labels after install fixed (ADR-006, verified runs #31–#36) |
 | MadOS components (Rust) | 64 unit/integration tests: D-Bus policy tests on a private bus; mock NetworkManager/BlueZ/AccountsService/logind; fake and simulated bootc; real PulseAudio server |
 | MadOS Settings (GTK 4) | every category has a real page (About, Health check, Network & Wi-Fi, Bluetooth, Display, Sound, Power, Storage, Users, Applications, Updates, Assistant, Privacy); verified headless against mocks/real test servers, not yet inside the VM |
+| AI brain (opt-in Claude, ADR-009) | implemented: Settings → Assistant turns it on with the user's own Anthropic API key, kept in the keyring; everyday sentences become the same confirm-first actions; offline rules answer when it can't. Verified against a mock keyring and a mock Anthropic API, a real gnome-keyring and KDE's ksecretd; **unverified with a real API key** |
 | Ask bar (Meta+Space, ADR-008) | implemented: `mados-ask` opens on Meta+Space (KDE global shortcut) and talks to the assistant, with Confirm/Cancel for changes; verified headless against the real assistant and mock Bluetooth/Wi-Fi; the VM smoke test presses Meta+Space and checks the bar opens (`askbar` step), **not yet run in CI** |
 | Health check ("What's wrong with my computer?") | implemented: Settings → Health check, the assistant and the Ask bar report low disk space, nearly full memory, a busy processor, low or worn battery, being offline or without internet, an update waiting for a restart or undone, and failed system or user services, in plain English, with a one-click fix where one is safe (open the right page, turn Wi-Fi on, restart for an update, start a failed service again); fixes always ask first. Verified with unit tests and against mock systemd/UPower/NetworkManager; the VM smoke test asks the assistant (`checkup` step), **not yet run in CI** |
 | App store (Discover + Flathub, ADR-007) | **verified in a VM (CI run #51)**: `store=ok flathub=ok`, no failed units, no new SELinux denials. Flathub is added as a system remote at first boot (tested in the Fedora 44 Kinoite container: remote added offline, Steam/Heroic/Lutris listed), Fedora's own Flatpak remote is off, `steam-devices` installed; first-run window and Settings → Applications open Discover (start page, Games, Steam). Installing an app through Discover has not been tested automatically |
@@ -65,7 +66,10 @@ KDE Plasma (Fedora Kinoite) as a temporary bootstrap, and this README says so.
   found by name or kind) ask first; "Open Wi-Fi settings" shows that page of
   MadOS Settings, starting it if needed (mock NetworkManager/BlueZ and a mock
   Settings app on a private bus; page switching checked in a live GTK
-  window); "sudo rm -rf /" is refused. Settings → Assistant → mados-ai →
+  window); "sudo rm -rf /" is refused. With the opt-in AI brain on (mock
+  Anthropic API and mock keyring on a private bus), "it's too loud, make it
+  a bit quieter" asks "Set the volume to 30%?" and runs only after Confirm;
+  without internet the offline rules answer. Settings → Assistant → mados-ai →
   org.mados.System1 verified end to end with a simulated bootc.
 - `org.mados.System1`: power and update actions are polkit-gated against the
   caller; update/rollback jobs run one at a time and report completion
@@ -101,7 +105,7 @@ Account setup during install, published update images
 Updates" has nothing to find yet), hidden and
 enterprise (802.1X) Wi-Fi networks, display
 modes and adding users in MadOS Settings (each page says so and opens the
-KDE module), assistant model providers, MadOS shell, file manager and
+KDE module), a local (on-device) language model, MadOS shell, file manager and
 terminal (Dolphin and Konsole are used).
 
 ## Build
