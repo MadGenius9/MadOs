@@ -17,6 +17,7 @@ toml.workspace = true
 zbus.workspace = true
 blocking.workspace = true
 futures-util.workspace = true
+ureq.workspace = true
 
 [dev-dependencies]
 tempfile.workspace = true

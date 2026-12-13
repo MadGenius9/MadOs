@@ -125,7 +125,11 @@ environment) when the ISO path matures.
 - Secure Boot verified on physical hardware (M8).
 - Measured boot / TPM-bound disk encryption (post-M8).
 - Assistant cloud providers only with explicit opt-in; credentials from the
-  user's keyring.
+  user's keyring. Done for the Claude provider
+  ([ADR-009](architecture/ADR-009-ai-brain.md)): off by default, the user's
+  own API key is stored through the Secret Service (KWallet), never in a
+  file or log; only the typed text is sent; the model's answer passes the
+  same intent parser, policy and confirmation as the offline rules.
 
 ## Reporting
 

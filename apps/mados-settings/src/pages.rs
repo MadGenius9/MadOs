@@ -963,7 +963,7 @@ pub fn updates() -> gtk::Widget {
 pub fn assistant() -> gtk::Widget {
     let (root, content) = widgets::page(
         "Assistant",
-        Some("Development preview. Requests are matched to a fixed set of permission-checked actions; the assistant cannot run commands. Changes always ask for confirmation."),
+        Some("Requests are matched to a fixed set of permission-checked actions; the assistant cannot run commands. Changes always ask for confirmation. Press Meta+Space anywhere to open the Ask bar."),
     );
     let entry = gtk::Entry::builder()
         .placeholder_text("Try: How much battery is left?")
@@ -1056,6 +1056,7 @@ pub fn assistant() -> gtk::Widget {
         confirm_row.set_visible(false);
         answer.set_label("Cancelled.");
     });
+    crate::brain::section(&content);
     root.upcast()
 }
 
@@ -1735,6 +1736,8 @@ pub fn privacy() -> gtk::Widget {
                         "Where requests are processed",
                         if local {
                             "On this device. Nothing you ask is sent over the network."
+                        } else if provider == "claude" {
+                            "By Anthropic (Claude). The text you type in the assistant leaves this device. Turn this off on the Assistant page."
                         } else {
                             "By an online service. Requests leave this device."
                         },
@@ -1743,7 +1746,10 @@ pub fn privacy() -> gtk::Widget {
                         "What it can do",
                         "Only a fixed set of permission-checked actions; it cannot run commands. Changes always ask first.",
                     );
-                    g.row("Configuration", "~/.config/mados/assistant.toml");
+                    g.row(
+                        "Configuration",
+                        "~/.config/mados/assistant.toml; an API key for the AI brain is kept in your keyring",
+                    );
                 }
                 Err(e) => g.row("Assistant", &format!("Not running ({})", bg::describe(&e))),
             }
