@@ -53,6 +53,8 @@ are **not** presented as MadOS technology.
 | Browser | Firefox | Mozilla/Fedora | used as-is in 0.1 |
 | Apps | Flatpak, Flathub, KDE Discover | Flathub/KDE | Flathub on by default; Discover is the app store ([ADR-007](ADR-007-app-store.md)) |
 | Security | SELinux (enforcing) | Fedora | kept enabled |
+| Keyring | KWallet / ksecretd (freedesktop Secret Service) | KDE | stores the assistant's API key (ADR-009) |
+| Language model (opt-in) | Claude, Anthropic Messages API | Anthropic (online) | interprets requests when the user turns the AI brain on (ADR-009) |
 
 ## MadOS components
 
@@ -63,7 +65,7 @@ are **not** presented as MadOS technology.
 | **mados-api** | implemented | `crates/mados-api`: D-Bus contracts and client proxies; `network` (NetworkManager), `bluetooth` (BlueZ), `display` (sysfs + logind) and `accounts` (AccountsService) clients; `mock-system-services` example for UI work |
 | **mados-daemon** (system service; part of *mados-permissions*) | implemented | `services/mados-daemon`: `org.mados.System1`; polkit-checked power actions via logind; bootc status |
 | **mados-permissions** | partial | polkit actions in `system/templates/org.mados.system.policy`, enforced in mados-daemon; assistant policy in `services/mados-ai/src/policy.rs` |
-| **mados-ai** | partial (architecture + rule-based provider) | `services/mados-ai`; see [ADR-003](ADR-003-mados-ai.md) |
+| **mados-ai** | partial (architecture, rule-based provider, opt-in Claude provider) | `services/mados-ai`; see [ADR-003](ADR-003-mados-ai.md) and [ADR-009](ADR-009-ai-brain.md) (AI brain: off by default, user's own Anthropic API key in the keyring, offline rules as fallback) |
 | **mados-ask** (Ask bar) | implemented | `apps/mados-ask` (GTK 4): Meta+Space anywhere opens a bar that talks to `org.mados.Assistant1` (Ask/Confirm/Cancel only); the shortcut is a kglobalaccel desktop-file default; see [ADR-008](ADR-008-ask-bar.md) |
 | **mados-settings** | partial | `apps/mados-settings` (GTK 4); see "Settings" below |
 | **mados-about** | implemented | the About page of mados-settings (`mados-settings --page=about`), `madosctl about` |
@@ -118,7 +120,10 @@ Errors: `org.mados.System1.Error.NotAuthorized`, `…Error.Failed`, `…Error.Bu
 `org.mados.Assistant1` (session bus, `/org/mados/Assistant1`, mados-ai, user):
 `Ask(s) → s`, `Confirm(s) → s`, `Cancel(s)`, properties `Provider` and `Local`
 (true when requests are processed on the device). Replies are
-JSON `AssistantReply` (`crates/mados-api/src/lib.rs`).
+JSON `AssistantReply` (`crates/mados-api/src/lib.rs`). The opt-in AI brain
+(ADR-009): `GetBrainStatus() → s`, `SaveApiKey(s) → s`, `ForgetApiKey() → s`,
+`SetBrainEnabled(b) → s` (JSON `BrainStatus`); the key goes to the user's
+keyring (Secret Service, KWallet on Plasma).
 Clients: Settings → Assistant and the Ask bar (`mados-ask`, Meta+Space,
 ADR-008), each on one connection, since confirmations are bound to the caller.
 
@@ -219,3 +224,4 @@ target rather than from screenshots. See [testing.md](../development/testing.md)
 - [ADR-006](ADR-006-account-labels.md) — Account database labels on installed systems (restorecon at boot)
 - [ADR-007](ADR-007-app-store.md) — App store: KDE Discover with Flathub on by default
 - [ADR-008](ADR-008-ask-bar.md) — Ask bar on Meta+Space (KDE global shortcut, assistant over D-Bus)
+- [ADR-009](ADR-009-ai-brain.md) — Opt-in AI brain: Claude interprets requests, user's own API key in the keyring, offline fallback

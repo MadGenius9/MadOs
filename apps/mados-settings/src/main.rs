@@ -6,6 +6,7 @@
 
 mod bg;
 mod bluetooth;
+mod brain;
 mod pages;
 mod sound;
 mod widgets;

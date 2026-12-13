@@ -37,6 +37,8 @@ async-channel = "2"
 futures-util = { version = "0.3", default-features = false }
 gtk = { package = "gtk4", version = "0.10" }
 tempfile = "3"
+# HTTPS client for the opt-in AI brain; certificates from the system store.
+ureq = { version = "3", default-features = false, features = ["rustls", "platform-verifier", "json"] }
 
 [profile.release]
 lto = "thin"

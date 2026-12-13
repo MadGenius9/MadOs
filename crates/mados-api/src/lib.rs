@@ -98,6 +98,34 @@ pub trait Assistant {
     /// True when requests are processed on this device only.
     #[zbus(property)]
     fn local(&self) -> zbus::Result<bool>;
+
+    /// State of the opt-in AI brain. Returns JSON [`BrainStatus`].
+    fn get_brain_status(&self) -> zbus::Result<String>;
+
+    /// Checks an Anthropic API key with Anthropic and stores it in the user's
+    /// keyring. Returns JSON [`BrainStatus`]; fails with a readable message.
+    fn save_api_key(&self, key: &str) -> zbus::Result<String>;
+
+    /// Removes the key from the keyring and turns the brain off.
+    fn forget_api_key(&self) -> zbus::Result<String>;
+
+    /// Turns the brain on (needs a saved key) or off. Returns JSON [`BrainStatus`].
+    fn set_brain_enabled(&self, enabled: bool) -> zbus::Result<String>;
+}
+
+/// State of the assistant's opt-in AI brain (Claude).
+#[derive(Debug, Clone, Default, Deserialize, Serialize, PartialEq)]
+pub struct BrainStatus {
+    pub schema: u32,
+    /// True when requests are interpreted by Claude (they leave the device).
+    pub enabled: bool,
+    /// Whether an API key is stored in the keyring; `None` when the keyring
+    /// could not be asked.
+    pub key_saved: Option<bool>,
+    /// Model the brain uses.
+    pub model: String,
+    /// Why the brain last could not answer, or the keyring problem.
+    pub problem: Option<String>,
 }
 
 /// Deployment state reported by bootc (subset we display).

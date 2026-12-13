@@ -7,9 +7,14 @@
 //! See docs/architecture/ADR-003-mados-ai.md.
 
 pub mod assistant;
+pub mod brain;
 pub mod intent;
+pub mod keyring;
 pub mod ops;
 pub mod policy;
 pub mod provider;
 pub mod rules;
 pub mod service;
+
+#[cfg(test)]
+mod brain_tests;
