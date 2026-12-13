@@ -74,8 +74,10 @@ KDE Plasma (Fedora Kinoite) as a temporary bootstrap, and this README says so.
   open, saved and password-protected networks, a wrong password asking
   again and not being kept; Bluetooth search, pairing through each kind of
   prompt (PIN code, passkey, confirm a code, type a code on a keyboard),
-  cancel, wrong PIN, connect, disconnect and forget), Sound (real PulseAudio test server,
-  cross-checked with `pactl`), Display (sysfs; brightness via logind,
+  cancel, wrong PIN, connect, disconnect and forget), Sound (real PulseAudio test server
+  with simulated outputs and microphones, cross-checked with `pactl`:
+  choosing the default device, volume and mute per device, live updates
+  when devices appear or change), Display (sysfs; brightness via logind,
   mock-tested), Power (mock UPower, power-profiles service and PowerDevil:
   battery on a laptop and none on a desktop VM, switching the power mode and
   a refusal reverting it, screen and sleep timeouts written to
@@ -95,7 +97,7 @@ AccountsService, PipeWire, UPower, tuned-ppd, PowerDevil and bootc.
 Account setup during install, published update images
 (signed publishing is ready and waits for the signing key, so "Check for
 Updates" has nothing to find yet), hidden and
-enterprise (802.1X) Wi-Fi networks, choosing sound devices, display
+enterprise (802.1X) Wi-Fi networks, display
 modes and adding users in MadOS Settings (each page says so and opens the
 KDE module), assistant model providers, MadOS shell, file manager and
 terminal (Dolphin and Konsole are used).
