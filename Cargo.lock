@@ -757,6 +757,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "mados-ask"
+version = "0.1.0"
+dependencies = [
+ "async-channel",
+ "gtk4",
+ "mados-api",
+ "mados-core",
+ "serde_json",
+ "zbus",
+]
+
+[[package]]
 name = "mados-audio"
 version = "0.1.0"
 dependencies = [

@@ -11,6 +11,8 @@
 //!   MADOS_APPS terminal=ok files=ok browser=ok settings=ok audio=ok
 //!                                                        (dev images only; relayed
 //!                                                        from `madosctl session-check`)
+//!   MADOS_ASK opened=ok seconds=…                        (dev images; after the smoke test
+//!                                                        pressed Meta+Space; or MADOS_ASK_NONE)
 //!   MADOS_SHUTDOWN                                       (`--stop`, at shutdown)
 //!
 //! tests/smoke/vm_smoke.py waits for these strings. The format is a test
@@ -239,6 +241,13 @@ fn relay_session_check(uid: u32, timeout: Duration) {
             .and_then(|t| serde_json::from_str::<session_check::Report>(&t).ok())
         {
             println!("MADOS_APPS {}", r.marker());
+            relay_ask_check(
+                &path.with_file_name(
+                    Path::new(session_check::ASK_REPORT_FILE)
+                        .file_name()
+                        .expect("file name"),
+                ),
+            );
             return;
         }
         std::thread::sleep(Duration::from_secs(2));
@@ -253,6 +262,23 @@ fn relay_session_check(uid: u32, timeout: Duration) {
         "runtime-dir-missing"
     };
     println!("MADOS_APPS_NONE reason=timeout {runtime}");
+}
+
+/// Waits for the session check's Ask bar result (the smoke test presses
+/// Meta+Space after `MADOS_APPS`) and prints it as `MADOS_ASK`.
+fn relay_ask_check(path: &Path) {
+    let deadline = Instant::now() + session_check::ASK_WAIT + Duration::from_secs(30);
+    while Instant::now() < deadline {
+        if let Some(r) = std::fs::read_to_string(path)
+            .ok()
+            .and_then(|t| serde_json::from_str::<session_check::AskReport>(&t).ok())
+        {
+            println!("MADOS_ASK {}", r.marker());
+            return;
+        }
+        std::thread::sleep(Duration::from_secs(1));
+    }
+    println!("MADOS_ASK_NONE reason=timeout");
 }
 
 fn usage() -> i32 {

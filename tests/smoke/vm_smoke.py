@@ -28,6 +28,9 @@ Boots an image in QEMU (UEFI) and checks, in order:
                 answer on the real system and session buses
      store      MADOS_APPS store=ok flathub=ok: the app store (Discover)
                 started and Flathub is a system Flatpak remote (ADR-007)
+     askbar     MADOS_APPS ask_shortcut=meta+space, then Meta+Space pressed on
+                the VM's keyboard (QMP send-key) opens the Ask bar: MADOS_ASK
+                opened=ok (ADR-008); screenshot ask-bar.png
   4. network    a non-loopback interface with an IPv4 address (guest agent)
   5. screenshot QMP screendump of the display (artifact for humans)
   6. reboot     clean reboot via the guest agent; a second MADOS_BOOT_OK
@@ -58,7 +61,9 @@ import vm  # noqa: E402
 BOOT_RE = re.compile(r"MADOS_BOOT_OK ([^\r\n]*)\r?\n")
 SESSION_RE = re.compile(r"MADOS_SESSION_(OK|NONE) ?([^\r\n]*)\r?\n")
 APPS_RE = re.compile(r"MADOS_APPS(_NONE)? ([^\r\n]*)\r?\n")
+ASK_RE = re.compile(r"MADOS_ASK(_NONE)? ([^\r\n]*)\r?\n")
 APP_KEYS = ("terminal", "files", "browser", "settings")
+META_SPACE = [{"type": "qcode", "data": "meta_l"}, {"type": "qcode", "data": "spc"}]
 
 
 # CSI (colours, cursor), OSC (terminal titles, "ESC ] ... BEL|ESC \") and two-byte escapes.
@@ -91,6 +96,39 @@ def screenshot(cfg: vm.VmConfig, workdir: Path, name: str = "screen") -> Path:
         shot = workdir / f"{name}.ppm"
         qmp.execute("screendump", filename=str(shot))
     return shot
+
+
+def ask_bar(cfg: vm.VmConfig, workdir: Path, serial: "Serial", proc: subprocess.Popen, start: int,
+            shortcut: str, timeout: float = 150.0) -> tuple[str, str]:
+    """Presses Meta+Space on the VM's keyboard, as a person would, until the
+    dev session check reports that the Ask bar opened (MADOS_ASK)."""
+    deadline = time.monotonic() + timeout
+    presses = 0
+    m = None
+    while m is None and time.monotonic() < deadline and proc.poll() is None:
+        try:
+            qmp = vm.Qmp(cfg.qmp_sock)
+            try:
+                qmp.execute("send-key", keys=META_SPACE)
+            finally:
+                qmp.close()
+        except (OSError, TimeoutError, RuntimeError, ConnectionError) as e:
+            return "fail", f"ask_shortcut={shortcut}; cannot press keys: {e}"
+        presses += 1
+        # A second press would close the bar again: wait long enough first.
+        m = serial.wait_for(ASK_RE, 12, proc, start)
+    if m is None:
+        return "fail", f"ask_shortcut={shortcut} presses={presses}; no MADOS_ASK marker"
+    res = fields(m.group(2))
+    detail = f"ask_shortcut={shortcut} {m.group(2).strip()} presses={presses}"
+    ok = not m.group(1) and res.get("opened") == "ok" and shortcut == "meta+space"
+    if ok:
+        time.sleep(2)  # let the bar draw
+        try:
+            detail += f"; screen: {screenshot(cfg, workdir, 'ask-bar')}"
+        except (OSError, TimeoutError, RuntimeError, ConnectionError) as e:
+            detail += f"; no screenshot ({e})"
+    return ("pass" if ok else "fail"), detail
 
 
 class Serial:
@@ -294,6 +332,11 @@ def run(ns: argparse.Namespace) -> int:
                 # Like apps: "running" = started but no D-Bus name yet.
                 ok = store["store"] in ("ok", "running") and store["flathub"] == "ok"
                 report.add("store", "pass" if ok else "fail", " ".join(f"{k}={v}" for k, v in store.items()))
+            shortcut = res.get("ask_shortcut")
+            if shortcut is None:
+                report.add("askbar", "skip", "image predates the Ask bar check")
+            else:
+                report.add("askbar", *ask_bar(cfg, workdir, serial, proc, m.end(), shortcut))
         else:
             why = "no graphical session" if not session_ok else (m.group(2) if m else "no MADOS_APPS marker")
             report.add("apps", "fail" if ns.require_apps else "skip", why)
@@ -303,6 +346,7 @@ def run(ns: argparse.Namespace) -> int:
             report.add("defaults", "skip", why)
             report.add("services", "skip", why)
             report.add("store", "skip", why)
+            report.add("askbar", "skip", why)
 
         # 4. network via guest agent
         ga = guest_agent(cfg, ns.agent_timeout)

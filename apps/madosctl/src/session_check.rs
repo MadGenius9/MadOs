@@ -12,6 +12,12 @@
 //! `madosctl boot-report` (system service) relays to the serial console as a
 //! `MADOS_APPS` marker for the VM smoke test.
 //!
+//! Then it checks the Ask bar's global shortcut end to end: the smoke test
+//! presses Meta+Space on the VM's virtual keyboard once it sees `MADOS_APPS`,
+//! and this check waits for the bar (`org.mados.Ask`) to claim its bus name.
+//! That result goes to `$XDG_RUNTIME_DIR/mados/ask-check.json`, relayed as
+//! `MADOS_ASK`.
+//!
 //! Programs are started by fixed absolute paths with fixed arguments.
 
 use serde::{Deserialize, Serialize};
@@ -22,6 +28,14 @@ use std::time::{Duration, Instant};
 
 pub const REPORT_SCHEMA: u32 = 1;
 pub const REPORT_FILE: &str = "mados/session-check.json";
+pub const ASK_REPORT_FILE: &str = "mados/ask-check.json";
+/// How long to wait for the smoke test's Meta+Space key press to open the Ask bar.
+pub const ASK_WAIT: Duration = Duration::from_secs(180);
+/// kglobalaccel's name for the shortcut of a desktop-file component.
+const KGLOBALACCEL_LAUNCH: &str = "_launch";
+/// Qt key code of Meta+Space (`Qt::MetaModifier | Qt::Key_Space`), as
+/// kglobalaccel reports a key sequence's keys.
+const QT_META_SPACE: i32 = 0x1000_0000 | 0x20;
 
 /// Default applications of the 0.1 desktop: (report key, program, args, D-Bus name prefix).
 const APPS: &[(&str, &str, &[&str], &str)] = &[
@@ -115,6 +129,25 @@ pub struct Report {
     /// (`mados-settings --check-sound`): "ok", or what failed.
     #[serde(default)]
     pub sound: String,
+    /// The Ask bar's global shortcut as kglobalaccel has it: "meta+space",
+    /// "none", other keys, or an error.
+    #[serde(default)]
+    pub ask_shortcut: String,
+}
+
+/// Result of the Ask bar key-press check.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct AskReport {
+    pub schema: u32,
+    /// "ok" when the bar claimed its bus name after the key press, else "timeout".
+    pub opened: String,
+    pub seconds: f32,
+}
+
+impl AskReport {
+    pub fn marker(&self) -> String {
+        format!("opened={} seconds={:.1}", self.opened, self.seconds)
+    }
 }
 
 impl Report {
@@ -136,6 +169,7 @@ impl Report {
             ("store", &self.store),
             ("flathub", &self.flathub),
             ("sound", &self.sound),
+            ("ask_shortcut", &self.ask_shortcut),
         ] {
             if !v.is_empty() {
                 parts.push(format!("{k}={v}"));
@@ -276,6 +310,57 @@ fn check_sound() -> String {
     match out.lines().next().map(str::trim) {
         Some(line) if !line.is_empty() => token(line),
         _ => "no-answer".into(),
+    }
+}
+
+/// Names the keys kglobalaccel reports for a shortcut (`a(ai)`: key
+/// sequences of Qt key codes).
+pub fn shortcut_name(keys: &[(Vec<i32>,)]) -> String {
+    match keys.iter().find(|(seq,)| !seq.is_empty()) {
+        None => "none".into(),
+        Some((seq,)) if seq.as_slice() == [QT_META_SPACE] => "meta+space".into(),
+        Some((seq,)) => format!(
+            "keys-{}",
+            seq.iter().map(|k| format!("{k:x}")).collect::<Vec<_>>().join("-")
+        ),
+    }
+}
+
+/// The Ask bar's shortcut as registered with KDE's global shortcut daemon.
+pub fn check_ask_shortcut(conn: &zbus::blocking::Connection) -> String {
+    let component = format!("{}.desktop", mados_core::names::ASK_APP_ID);
+    let action = vec![component.as_str(), KGLOBALACCEL_LAUNCH, "", ""];
+    let r = conn
+        .call_method(
+            Some("org.kde.kglobalaccel"),
+            "/kglobalaccel",
+            Some("org.kde.KGlobalAccel"),
+            "shortcutKeys",
+            &(action,),
+        )
+        .and_then(|m| m.body().deserialize::<Vec<(Vec<i32>,)>>());
+    match r {
+        Ok(keys) => shortcut_name(&keys),
+        Err(e) => format!("error-{}", token(&e.to_string())),
+    }
+}
+
+/// Waits for the Ask bar to claim its bus name (opened by a key press).
+pub fn wait_for_ask(conn: &zbus::blocking::Connection, timeout: Duration) -> AskReport {
+    let start = Instant::now();
+    let opened = loop {
+        if bus_has_prefix(conn, mados_core::names::ASK_APP_ID) {
+            break "ok";
+        }
+        if start.elapsed() >= timeout {
+            break "timeout";
+        }
+        std::thread::sleep(Duration::from_millis(250));
+    };
+    AskReport {
+        schema: REPORT_SCHEMA,
+        opened: opened.into(),
+        seconds: start.elapsed().as_secs_f32(),
     }
 }
 
@@ -478,9 +563,11 @@ pub fn run(args: &[&str]) -> i32 {
         store,
         flathub: check_flathub(),
         sound: check_sound(),
+        ask_shortcut: check_ask_shortcut(&conn),
     };
     println!(
-        "audio: {} daemon: {} bootc: {} assistant: {} first_run: {} kde_welcome: {} defaults: {} flathub: {} sound: {}",
+        "audio: {} daemon: {} bootc: {} assistant: {} first_run: {} kde_welcome: {} defaults: {} flathub: {} sound: {} \
+         ask_shortcut: {}",
         report.audio,
         report.daemon,
         report.bootc,
@@ -489,7 +576,8 @@ pub fn run(args: &[&str]) -> i32 {
         report.kde_welcome,
         report.defaults,
         report.flathub,
-        report.sound
+        report.sound,
+        report.ask_shortcut
     );
     for mut c in children {
         let _ = c.kill();
@@ -498,10 +586,18 @@ pub fn run(args: &[&str]) -> i32 {
     if let Some(dir) = path.parent() {
         let _ = std::fs::create_dir_all(dir);
     }
-    match std::fs::write(&path, serde_json::to_string(&report).expect("serializable")) {
+    if let Err(e) = std::fs::write(&path, serde_json::to_string(&report).expect("serializable")) {
+        eprintln!("session-check: cannot write {}: {e}", path.display());
+        return 1;
+    }
+    // The smoke test presses Meta+Space once it has seen the report above.
+    let ask = wait_for_ask(&conn, ASK_WAIT);
+    println!("ask bar: {}", ask.marker());
+    let ask_path = path.with_file_name(Path::new(ASK_REPORT_FILE).file_name().expect("file name"));
+    match std::fs::write(&ask_path, serde_json::to_string(&ask).expect("serializable")) {
         Ok(()) => 0,
         Err(e) => {
-            eprintln!("session-check: cannot write {}: {e}", path.display());
+            eprintln!("session-check: cannot write {}: {e}", ask_path.display());
             1
         }
     }
@@ -612,6 +708,69 @@ mod tests {
     }
 
     #[test]
+    fn names_shortcut_keys() {
+        assert_eq!(shortcut_name(&[(vec![QT_META_SPACE],)]), "meta+space");
+        assert_eq!(shortcut_name(&[(vec![],), (vec![QT_META_SPACE],)]), "meta+space");
+        assert_eq!(shortcut_name(&[]), "none");
+        assert_eq!(shortcut_name(&[(vec![],)]), "none");
+        // Alt+Space (KRunner's default) is not ours.
+        assert_eq!(shortcut_name(&[(vec![0x0800_0020],)]), "keys-8000020");
+    }
+
+    /// Stand-in for kglobalacceld: knows only the Ask bar's shortcut.
+    struct MockAccel;
+
+    #[zbus::interface(name = "org.kde.KGlobalAccel")]
+    impl MockAccel {
+        // kglobalaccel's Qt-style method names are camelCase.
+        #[zbus(name = "shortcutKeys")]
+        fn shortcut_keys(&self, action: Vec<String>) -> Vec<(Vec<i32>,)> {
+            if action.first().map(String::as_str) == Some("org.mados.Ask.desktop")
+                && action.get(1).map(String::as_str) == Some("_launch")
+            {
+                vec![(vec![QT_META_SPACE],)]
+            } else {
+                vec![]
+            }
+        }
+    }
+
+    #[test]
+    fn ask_bar_shortcut_and_opening() {
+        let Some(bus) = PrivateBus::start() else {
+            eprintln!("SKIP: dbus-daemon not available");
+            return;
+        };
+        let conn = zbus::blocking::connection::Builder::address(bus.1.as_str())
+            .unwrap()
+            .build()
+            .unwrap();
+        assert!(
+            check_ask_shortcut(&conn).starts_with("error-"),
+            "no shortcut daemon: reported, not assumed"
+        );
+        let _accel = zbus::blocking::connection::Builder::address(bus.1.as_str())
+            .unwrap()
+            .name("org.kde.kglobalaccel")
+            .unwrap()
+            .serve_at("/kglobalaccel", MockAccel)
+            .unwrap()
+            .build()
+            .unwrap();
+        assert_eq!(check_ask_shortcut(&conn), "meta+space");
+
+        let r = wait_for_ask(&conn, Duration::from_millis(600));
+        assert_eq!(r.opened, "timeout");
+        let _bar = zbus::blocking::connection::Builder::address(bus.1.as_str())
+            .unwrap()
+            .name(mados_core::names::ASK_APP_ID)
+            .unwrap()
+            .build()
+            .unwrap();
+        assert_eq!(wait_for_ask(&conn, Duration::from_secs(5)).opened, "ok");
+    }
+
+    #[test]
     fn counts_sound_cards() {
         let qemu = " 0 [Intel         ]: HDA-Intel - HDA Intel\n                      HDA Intel at 0xfebf0000 irq 34\n";
         assert_eq!(sound_cards(qemu), 1);
@@ -686,12 +845,19 @@ mod tests {
             store: "ok".into(),
             flathub: "ok".into(),
             sound: "ok".into(),
+            ask_shortcut: "meta+space".into(),
         };
         assert_eq!(
             r.marker(),
             "terminal=ok browser=running audio=ok daemon=ok bootc=ok first_run=running kde_welcome=absent defaults=ok \
-             store=ok flathub=ok sound=ok"
+             store=ok flathub=ok sound=ok ask_shortcut=meta+space"
         );
+        let a = AskReport {
+            schema: 1,
+            opened: "ok".into(),
+            seconds: 2.0,
+        };
+        assert_eq!(a.marker(), "opened=ok seconds=2.0");
         assert_eq!(flathub_status("fedora\nflathub\n"), "ok");
         assert_eq!(flathub_status("fedora\n"), "missing");
         assert_eq!(flathub_status(""), "missing");
