@@ -58,6 +58,7 @@ const PAGE_WORDS: &[(&[&str], SettingsPage)] = &[
     (&["update"], SettingsPage::Updates),
     (&["assistant"], SettingsPage::Assistant),
     (&["privacy"], SettingsPage::Privacy),
+    (&["health"], SettingsPage::Health),
     (&["about"], SettingsPage::About),
 ];
 
@@ -103,6 +104,43 @@ fn status_question(t: &str) -> Option<Intent> {
     None
 }
 
+/// "What's wrong with my computer?", "Run a health check", "Is my laptop OK?"
+fn is_health_question(t: &str) -> bool {
+    let t = t.replace('\u{2019}', "'");
+    let machine = has_any(&t, &["computer", "laptop", "pc", "system", "machine", "device"]);
+    has_any(
+        &t,
+        &[
+            "what's wrong",
+            "whats wrong",
+            "what is wrong",
+            "something wrong",
+            "anything wrong",
+            "health check",
+            "healthcheck",
+            "checkup",
+            "check-up",
+            "troubleshoot",
+            "diagnose my",
+        ],
+    ) || (machine
+        && has_any(
+            &t,
+            &[
+                "is my computer ok",
+                "is my laptop ok",
+                "is my computer okay",
+                "is my laptop okay",
+                "healthy",
+                "health",
+                "check my",
+                "fix my",
+                "problems with my",
+                "problem with my",
+            ],
+        ))
+}
+
 pub fn parse(input: &str) -> Option<Intent> {
     let t = input.trim().to_lowercase();
     let t = t.trim_end_matches(['.', '?', '!']).trim();
@@ -135,6 +173,9 @@ pub fn parse(input: &str) -> Option<Intent> {
     }
     if let Some(intent) = status_question(t) {
         return Some(intent);
+    }
+    if is_health_question(t) {
+        return Some(Intent::HealthCheck);
     }
 
     if has_any(
@@ -228,6 +269,7 @@ pub fn parse(input: &str) -> Option<Intent> {
         t,
         &[
             "check for update",
+            "check update",
             "any update",
             "updates available",
             "is there an update",
@@ -462,6 +504,35 @@ mod tests {
             p("disconnect from wifi"),
             Some(Intent::DisconnectDevice { name: "wifi".into() })
         );
+    }
+
+    #[test]
+    fn health_questions() {
+        for q in [
+            "What's wrong with my computer?",
+            "what\u{2019}s wrong with my laptop",
+            "Is something wrong with my PC?",
+            "run a health check",
+            "Is my laptop OK?",
+            "check my computer",
+            "fix my computer",
+            "give my system a checkup",
+            "troubleshoot",
+        ] {
+            assert_eq!(p(q), Some(Intent::HealthCheck), "{q}");
+        }
+        assert_eq!(
+            p("open health settings"),
+            Some(Intent::OpenSettings {
+                page: SettingsPage::Health
+            })
+        );
+        // Narrower questions keep their own answers.
+        assert_eq!(p("what's wrong with my wifi"), Some(Intent::NetworkStatus));
+        assert_eq!(p("why is my computer slow"), Some(Intent::DiagnosePerformance));
+        assert_eq!(p("check for updates"), Some(Intent::CheckUpdates));
+        assert_eq!(p("check updates"), Some(Intent::CheckUpdates));
+        assert_eq!(p("check my battery"), Some(Intent::BatteryStatus));
     }
 
     #[test]

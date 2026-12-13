@@ -14,7 +14,7 @@
 
 use gtk::prelude::*;
 use gtk::{gdk, glib};
-use mados_api::{AssistantProxyBlocking, AssistantReply, ReplyStatus};
+use mados_api::{AssistantProxyBlocking, AssistantReply, ReplyAction, ReplyStatus};
 use mados_core::{names, Product};
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
@@ -25,7 +25,7 @@ const SUGGESTIONS: &[&str] = &[
     "How much battery is left?",
     "Turn Bluetooth on",
     "Set the volume to 30%",
-    "Open Wi-Fi settings",
+    "What's wrong with my computer?",
 ];
 /// mados-ai refuses longer requests.
 const MAX_CHARS: i32 = 2000;
@@ -60,14 +60,20 @@ pub struct Shown {
     pub message: String,
     /// The request to confirm or cancel, for [`Tone::Confirm`].
     pub request_id: Option<String>,
+    /// Offered follow-ups (health check fixes), shown as buttons.
+    pub actions: Vec<ReplyAction>,
 }
 
 /// Maps an assistant reply (or a failure to reach the assistant) to what the bar shows.
 pub fn shown(reply: Result<AssistantReply, String>) -> Shown {
+    let mut actions = Vec::new();
     let (tone, message, request_id) = match reply {
         Err(e) => (Tone::Problem, format!("The assistant is not available: {e}"), None),
         Ok(r) => match r.status {
-            ReplyStatus::Done => (Tone::Answer, r.message, None),
+            ReplyStatus::Done => {
+                actions = r.actions;
+                (Tone::Answer, r.message, None)
+            }
             ReplyStatus::NeedsConfirmation => match r.request_id {
                 Some(id) => (Tone::Confirm, r.message, Some(id)),
                 // Never offer a Confirm button that cannot confirm anything.
@@ -83,6 +89,7 @@ pub fn shown(reply: Result<AssistantReply, String>) -> Shown {
         tone,
         message,
         request_id,
+        actions,
     }
 }
 
@@ -163,6 +170,9 @@ fn css(accent: &str, accent2: &str) -> String {
                   color: #dcd8f5; border: none; box-shadow: none; }}
          .chip:hover {{ background: alpha({accent}, 0.35); }}
          button.confirm-btn {{ background: {accent}; color: white; border-radius: 10px; border: none; }}
+         button.action-btn {{ border-radius: 10px; background: alpha({accent}, 0.28); color: #f4f2ff;
+                              border: 1px solid alpha({accent}, 0.6); }}
+         button.action-btn:hover {{ background: alpha({accent}, 0.5); }}
          button.cancel-btn {{ border-radius: 10px; background: alpha(white, 0.08); color: #f4f2ff; border: none; }}
          .hint {{ color: alpha(#f4f2ff, 0.55); font-size: 0.85em; }}"
     )
@@ -175,8 +185,13 @@ struct Ui {
     area: gtk::Stack,
     reply: gtk::Label,
     confirm_row: gtk::Box,
+    /// Buttons for the actions offered with the last answer.
+    actions_row: gtk::Box,
+    hint: gtk::Label,
     /// Request waiting for Confirm / Cancel.
     pending: RefCell<Option<String>>,
+    /// Requests offered as action buttons, not chosen yet.
+    offered: RefCell<Vec<String>>,
     /// A request is running: keep the bar open even without focus (a polkit
     /// prompt may have taken it).
     busy: Cell<bool>,
@@ -191,7 +206,7 @@ impl Ui {
         self.confirm_row.set_sensitive(!busy);
     }
 
-    fn show(&self, s: Shown) {
+    fn show(self: &Rc<Self>, s: Shown) {
         self.set_busy(false);
         self.area.set_visible_child_name("reply");
         for t in [Tone::Answer, Tone::Confirm, Tone::Note, Tone::Problem] {
@@ -201,8 +216,52 @@ impl Ui {
         self.reply.set_label(&s.message);
         self.confirm_row.set_visible(s.request_id.is_some());
         *self.pending.borrow_mut() = s.request_id;
+        self.show_actions(s.actions);
         self.entry.grab_focus();
         self.entry.select_region(0, -1);
+    }
+
+    fn show_actions(self: &Rc<Self>, actions: Vec<ReplyAction>) {
+        while let Some(c) = self.actions_row.first_child() {
+            self.actions_row.remove(&c);
+        }
+        *self.offered.borrow_mut() = actions.iter().map(|a| a.request_id.clone()).collect();
+        for a in actions {
+            let b = gtk::Button::builder()
+                .label(&a.label)
+                .css_classes(["action-btn"])
+                .build();
+            let ui = self.clone();
+            b.connect_clicked(move |_| ui.choose(&a));
+            self.actions_row.append(&b);
+        }
+        let any = self.actions_row.first_child().is_some();
+        self.actions_row.set_visible(any);
+        self.hint.set_visible(!any);
+    }
+
+    /// An offered action was clicked: ask its question first, or run it when
+    /// it changes nothing. The other offers are withdrawn.
+    fn choose(self: &Rc<Self>, a: &ReplyAction) {
+        let others: Vec<String> = self
+            .offered
+            .take()
+            .into_iter()
+            .filter(|id| *id != a.request_id)
+            .collect();
+        cancel_requests(&others);
+        match &a.question {
+            Some(q) => self.show(Shown {
+                tone: Tone::Confirm,
+                message: q.clone(),
+                request_id: Some(a.request_id.clone()),
+                actions: Vec::new(),
+            }),
+            None => {
+                *self.pending.borrow_mut() = Some(a.request_id.clone());
+                self.confirm();
+            }
+        }
     }
 
     fn ask(self: &Rc<Self>, text: String) {
@@ -224,12 +283,24 @@ impl Ui {
         bg(move || assistant_call(|p| p.confirm(&id)), move |r| ui.show(shown(r)));
     }
 
-    /// Cancels a pending confirmation (quick local call; also used on close).
+    /// Cancels a pending confirmation and offered actions (quick local
+    /// calls; also used on close).
     fn cancel_pending(&self) {
-        if let Some(id) = self.pending.borrow_mut().take() {
-            let _ = session_bus().and_then(|c| AssistantProxyBlocking::new(&c)?.cancel(&id));
-        }
+        let mut ids = self.offered.take();
+        ids.extend(self.pending.borrow_mut().take());
+        cancel_requests(&ids);
         self.confirm_row.set_visible(false);
+    }
+}
+
+fn cancel_requests(ids: &[String]) {
+    if ids.is_empty() {
+        return;
+    }
+    if let Ok(p) = session_bus().and_then(|c| AssistantProxyBlocking::new(&c)) {
+        for id in ids {
+            let _ = p.cancel(id);
+        }
     }
 }
 
@@ -279,7 +350,7 @@ fn build(app: &gtk::Application) {
         .selectable(true)
         .css_classes(["reply"])
         .build();
-    let area = gtk::Stack::builder().height_request(76).build();
+    let area = gtk::Stack::builder().height_request(120).build();
     area.add_named(&suggestions, Some("suggestions"));
     area.add_named(
         &gtk::ScrolledWindow::builder()
@@ -306,6 +377,12 @@ fn build(app: &gtk::Application) {
         .build();
     confirm_row.append(&cancel);
     confirm_row.append(&yes);
+    let actions_row = gtk::Box::builder()
+        .orientation(gtk::Orientation::Horizontal)
+        .spacing(8)
+        .hexpand(true)
+        .visible(false)
+        .build();
 
     let hint = gtk::Label::builder()
         .xalign(0.0)
@@ -316,6 +393,7 @@ fn build(app: &gtk::Application) {
     let bottom = gtk::Box::new(gtk::Orientation::Horizontal, 8);
     bottom.set_height_request(38);
     bottom.append(&hint);
+    bottom.append(&actions_row);
     bottom.append(&confirm_row);
     card.append(&bottom);
 
@@ -335,7 +413,10 @@ fn build(app: &gtk::Application) {
         area,
         reply,
         confirm_row,
+        actions_row,
+        hint: hint.clone(),
         pending: RefCell::default(),
+        offered: RefCell::default(),
         busy: Cell::new(false),
     });
 
@@ -367,6 +448,7 @@ fn build(app: &gtk::Application) {
                 tone: Tone::Note,
                 message: "Cancelled. Nothing was changed.".into(),
                 request_id: None,
+                actions: Vec::new(),
             });
         });
     }
@@ -444,6 +526,7 @@ mod tests {
             capability: None,
             request_id: id.map(Into::into),
             message: msg.into(),
+            actions: vec![],
         })
     }
 
@@ -469,6 +552,21 @@ mod tests {
         for st in [ReplyStatus::Denied, ReplyStatus::Error] {
             assert_eq!(shown(reply(st, None, "x")).tone, Tone::Problem, "{st:?}");
         }
+    }
+
+    #[test]
+    fn answers_carry_their_offered_actions() {
+        let action = ReplyAction {
+            label: "Turn Wi-Fi on".into(),
+            request_id: "9".into(),
+            question: Some("Turn Wi-Fi on?".into()),
+        };
+        let mut r = reply(ReplyStatus::Done, None, "Found 1 problem.").unwrap();
+        r.actions = vec![action.clone()];
+        assert_eq!(shown(Ok(r.clone())).actions, vec![action]);
+        // Only answers offer actions.
+        r.status = ReplyStatus::Error;
+        assert!(shown(Ok(r)).actions.is_empty());
     }
 
     #[test]

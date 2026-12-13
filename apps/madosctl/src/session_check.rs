@@ -133,6 +133,14 @@ pub struct Report {
     /// "none", other keys, or an error.
     #[serde(default)]
     pub ask_shortcut: String,
+    /// The assistant answered "What's wrong with my computer?" with a health
+    /// check: "ok", or its reply status or error.
+    #[serde(default)]
+    pub checkup: String,
+    /// The health check's finding ids (comma-separated, "none"), then areas
+    /// it could not check as `skipped-AREA`.
+    #[serde(default)]
+    pub checkup_findings: String,
 }
 
 /// Result of the Ask bar key-press check.
@@ -170,6 +178,8 @@ impl Report {
             ("flathub", &self.flathub),
             ("sound", &self.sound),
             ("ask_shortcut", &self.ask_shortcut),
+            ("checkup", &self.checkup),
+            ("checkup_findings", &self.checkup_findings),
         ] {
             if !v.is_empty() {
                 parts.push(format!("{k}={v}"));
@@ -416,6 +426,57 @@ fn check_assistant() -> String {
     }
 }
 
+/// Asks the assistant what is wrong, as a user would, and lists what the
+/// health check found (ids only: the marker is one line of `key=value`).
+fn check_health() -> (String, String) {
+    let asked = (|| -> zbus::Result<mados_api::AssistantReply> {
+        let conn = zbus::blocking::Connection::session()?;
+        let json = mados_api::AssistantProxyBlocking::new(&conn)?.ask("What's wrong with my computer?")?;
+        serde_json::from_str(&json).map_err(|e| zbus::Error::Failure(e.to_string()))
+    })();
+    let health = match asked {
+        Ok(r) if r.status == mados_api::ReplyStatus::Done && r.capability.as_deref() == Some("system.health") => {
+            "ok".into()
+        }
+        Ok(r) => token(&format!("{:?}-{}", r.status, r.capability.unwrap_or_default())),
+        Err(e) => format!("error-{}", token(&e.to_string())),
+    };
+    let system = zbus::blocking::Connection::system().ok();
+    let session = zbus::blocking::Connection::session().ok();
+    let report = zbus::block_on(mados_api::health::check(
+        system.as_ref().map(|c| c.inner()),
+        session.as_ref().map(|c| c.inner()),
+        Path::new("/"),
+    ));
+    (health, finding_ids(&report))
+}
+
+/// `disk-low:/var,service-failed:x.service,skipped-battery`, or `none`.
+pub fn finding_ids(r: &mados_api::health::HealthReport) -> String {
+    let clean = |s: &str| -> String {
+        s.chars()
+            .map(|c| {
+                if c.is_ascii_alphanumeric() || "-_.:@/".contains(c) {
+                    c
+                } else {
+                    '-'
+                }
+            })
+            .collect()
+    };
+    let ids: Vec<String> = r
+        .findings
+        .iter()
+        .map(|f| clean(&f.id))
+        .chain(r.skipped.iter().map(|(a, _)| format!("skipped-{}", clean(a))))
+        .collect();
+    if ids.is_empty() {
+        "none".into()
+    } else {
+        ids.join(",").chars().take(300).collect()
+    }
+}
+
 /// The `/proc/<pid>` directory of a process named `comm` owned by `uid`,
 /// scanning `proc_root` (normally `/proc`).
 pub fn find_process(proc_root: &Path, comm: &str, uid: u32) -> Option<PathBuf> {
@@ -550,6 +611,7 @@ pub fn run(args: &[&str]) -> i32 {
     let (daemon, bootc) = check_daemon();
     // /proc/self belongs to this process's user.
     let uid = std::fs::metadata("/proc/self").map(|m| m.uid()).unwrap_or(u32::MAX);
+    let (checkup, checkup_findings) = check_health();
     let report = Report {
         schema: REPORT_SCHEMA,
         apps: results,
@@ -564,10 +626,12 @@ pub fn run(args: &[&str]) -> i32 {
         flathub: check_flathub(),
         sound: check_sound(),
         ask_shortcut: check_ask_shortcut(&conn),
+        checkup,
+        checkup_findings,
     };
     println!(
         "audio: {} daemon: {} bootc: {} assistant: {} first_run: {} kde_welcome: {} defaults: {} flathub: {} sound: {} \
-         ask_shortcut: {}",
+         ask_shortcut: {} checkup: {} findings: {}",
         report.audio,
         report.daemon,
         report.bootc,
@@ -577,7 +641,9 @@ pub fn run(args: &[&str]) -> i32 {
         report.defaults,
         report.flathub,
         report.sound,
-        report.ask_shortcut
+        report.ask_shortcut,
+        report.checkup,
+        report.checkup_findings
     );
     for mut c in children {
         let _ = c.kill();
@@ -846,11 +912,29 @@ mod tests {
             flathub: "ok".into(),
             sound: "ok".into(),
             ask_shortcut: "meta+space".into(),
+            checkup: "ok".into(),
+            checkup_findings: "none".into(),
         };
         assert_eq!(
             r.marker(),
             "terminal=ok browser=running audio=ok daemon=ok bootc=ok first_run=running kde_welcome=absent defaults=ok \
-             store=ok flathub=ok sound=ok ask_shortcut=meta+space"
+             store=ok flathub=ok sound=ok ask_shortcut=meta+space checkup=ok checkup_findings=none"
+        );
+        let hr = mados_api::health::HealthReport {
+            schema: 1,
+            findings: vec![mados_api::health::Finding {
+                id: "service-failed:getty@tty1.service".into(),
+                severity: mados_api::health::Severity::Problem,
+                title: String::new(),
+                detail: String::new(),
+                fix: None,
+            }],
+            checked: vec![],
+            skipped: vec![("your services".into(), "x".into())],
+        };
+        assert_eq!(
+            finding_ids(&hr),
+            "service-failed:getty@tty1.service,skipped-your-services"
         );
         let a = AskReport {
             schema: 1,

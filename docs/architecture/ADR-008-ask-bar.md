@@ -46,6 +46,14 @@ Fedora 44 Kinoite (Plasma 6.8) was checked for the key:
   (a polkit prompt takes the focus); closing cancels a confirmation left
   pending. The window keeps a fixed size so it never jumps while answering.
 
+**Health check fixes (2026-12-13).** An answer can carry actions (ADR-003,
+*Health check fixes*): the bar shows them as buttons in place of the hint.
+A button asks the action's question with Confirm/Cancel before calling
+`Confirm`, or confirms straight away when the action changes nothing
+(opening a Settings page); the other offers are cancelled. The answer area
+grew to 120 px so a short list of findings fits, and "What's wrong with my
+computer?" replaced "Open Wi-Fi settings" among the examples.
+
 ## Verification
 
 - Unit tests map every reply status to what the bar shows (`mados-ask`).

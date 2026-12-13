@@ -1,10 +1,11 @@
 //! The assistant pipeline: text → provider → intent → policy → (confirm) → ops.
 
-use crate::intent::Intent;
+use crate::intent::{Intent, SettingsPage};
 use crate::ops::{Power, SystemOps};
 use crate::policy::{self, Decision};
 use crate::provider::Provider;
-use mados_api::{AssistantReply, ReplyStatus};
+use mados_api::health::Fix;
+use mados_api::{AssistantReply, ReplyAction, ReplyStatus};
 use mados_core::{log_info, log_notice};
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -39,7 +40,25 @@ fn reply(
         capability: capability.map(str::to_string),
         request_id,
         message: message.into(),
+        actions: Vec::new(),
     }
+}
+
+/// The intent that carries out a health check fix. Fixes are a closed set
+/// and map onto intents that already exist, so they go through the same
+/// policy and confirmation as a typed request.
+pub fn fix_intent(fix: &Fix) -> Option<Intent> {
+    Some(match fix {
+        Fix::OpenSettings { page } => Intent::OpenSettings {
+            page: SettingsPage::ALL.into_iter().find(|p| p.id() == page)?,
+        },
+        Fix::TurnWifiOn => Intent::SetWifi { enabled: true },
+        Fix::Restart => Intent::Reboot,
+        Fix::RestartService { unit, user } => Intent::RestartService {
+            unit: unit.clone(),
+            user: *user,
+        },
+    })
 }
 
 /// Question shown to the user before a state-changing action.
@@ -55,6 +74,12 @@ pub fn confirmation_prompt(intent: &Intent) -> String {
         Intent::SetMuted { muted: false } => "Unmute the sound?".into(),
         Intent::ConnectDevice { name } => format!("Connect the Bluetooth device \"{name}\"?"),
         Intent::DisconnectDevice { name } => format!("Disconnect the Bluetooth device \"{name}\"?"),
+        Intent::RestartService { unit, user } => Fix::RestartService {
+            unit: unit.clone(),
+            user: *user,
+        }
+        .question()
+        .unwrap_or_default(),
         Intent::InstallUpdate => {
             "Download and install the system update? It takes effect after a restart; the current version is kept for rollback.".into()
         }
@@ -127,23 +152,63 @@ impl<O: SystemOps> Assistant<O> {
                 None,
                 unsupported_message(&intent),
             ),
+            Decision::Execute if intent == Intent::HealthCheck => self.health(owner).await,
             Decision::Execute => self.execute(&intent).await,
             Decision::Confirm => {
-                let id = self.next_id.fetch_add(1, Ordering::Relaxed).to_string();
                 let prompt = confirmation_prompt(&intent);
-                let mut pending = self.pending.lock().unwrap();
-                pending.retain(|_, p| p.created.elapsed() < CONFIRM_TTL);
-                pending.insert(
-                    id.clone(),
-                    Pending {
-                        intent,
-                        owner: owner.to_string(),
-                        created: Instant::now(),
-                    },
-                );
+                let id = self.hold(owner, intent);
                 reply(ReplyStatus::NeedsConfirmation, Some(cap.id), Some(id), prompt)
             }
         }
+    }
+
+    /// Keeps `intent` as a pending request of `owner`; returns its id.
+    fn hold(&self, owner: &str, intent: Intent) -> String {
+        let id = self.next_id.fetch_add(1, Ordering::Relaxed).to_string();
+        let mut pending = self.pending.lock().unwrap();
+        pending.retain(|_, p| p.created.elapsed() < CONFIRM_TTL);
+        pending.insert(
+            id.clone(),
+            Pending {
+                intent,
+                owner: owner.to_string(),
+                created: Instant::now(),
+            },
+        );
+        id
+    }
+
+    /// Runs the health check and offers each finding's fix as an action: a
+    /// pending request of the caller, confirmed like any other.
+    async fn health(&self, owner: &str) -> AssistantReply {
+        let cap = policy::capability(&Intent::HealthCheck);
+        let report = match self.ops.health().await {
+            Ok(r) => r,
+            Err(e) => return reply(ReplyStatus::Error, Some(cap.id), None, e),
+        };
+        let mut r = reply(ReplyStatus::Done, Some(cap.id), None, report.summary());
+        let mut offered: Vec<Intent> = Vec::new();
+        for fix in report.findings.iter().filter_map(|f| f.fix.as_ref()) {
+            let Some(intent) = fix_intent(fix) else { continue };
+            // One button per distinct action; only what policy allows.
+            let question = match policy::decide(&intent) {
+                _ if offered.contains(&intent) || intent.validate().is_err() => continue,
+                Decision::Execute => None,
+                Decision::Confirm => Some(confirmation_prompt(&intent)),
+                Decision::Unsupported | Decision::Deny => continue,
+            };
+            offered.push(intent.clone());
+            let label = match &intent {
+                Intent::RestartService { unit, .. } => format!("Start {} again", unit.trim_end_matches(".service")),
+                _ => fix.label(),
+            };
+            r.actions.push(ReplyAction {
+                label,
+                request_id: self.hold(owner, intent),
+                question,
+            });
+        }
+        r
     }
 
     /// Confirms a pending request. Only the caller that created it may confirm.
@@ -190,6 +255,7 @@ impl<O: SystemOps> Assistant<O> {
             Intent::SystemInfo => self.ops.system_info().await,
             Intent::BatteryStatus => self.ops.battery().await,
             Intent::DiagnosePerformance => self.ops.diagnose().await,
+            Intent::RestartService { unit, user } => self.ops.restart_service(unit, *user).await,
             Intent::NetworkStatus => self.ops.network_status().await,
             Intent::BluetoothStatus => self.ops.bluetooth_status().await,
             Intent::ConnectDevice { name } => self.ops.connect_device(name).await,
@@ -219,6 +285,7 @@ mod tests {
     use super::*;
     use crate::ops::{BoxFuture, OpResult};
     use crate::provider::RulesProvider;
+    use mados_api::health::{Finding, HealthReport, Severity};
     use std::sync::Arc;
 
     #[derive(Default, Clone)]
@@ -241,6 +308,46 @@ mod tests {
         }
         fn diagnose(&self) -> BoxFuture<'_, OpResult> {
             self.log("diagnose")
+        }
+        fn health(&self) -> BoxFuture<'_, Result<HealthReport, String>> {
+            self.0.lock().unwrap().push("health".into());
+            let finding = |id: &str, fix: Option<Fix>| Finding {
+                id: id.into(),
+                severity: Severity::Problem,
+                title: format!("{id}."),
+                detail: "Detail.".into(),
+                fix,
+            };
+            let report = HealthReport {
+                schema: 1,
+                findings: vec![
+                    finding("offline", Some(Fix::TurnWifiOn)),
+                    finding("disk", Some(Fix::OpenSettings { page: "storage".into() })),
+                    finding(
+                        "unit",
+                        Some(Fix::RestartService {
+                            unit: "cups.service".into(),
+                            user: false,
+                        }),
+                    ),
+                    finding(
+                        "bad-unit",
+                        Some(Fix::RestartService {
+                            unit: "x;y".into(),
+                            user: false,
+                        }),
+                    ),
+                    finding("unknown-page", Some(Fix::OpenSettings { page: "nowhere".into() })),
+                    finding("memory", None),
+                    finding("offline-again", Some(Fix::TurnWifiOn)),
+                ],
+                checked: vec!["storage".into()],
+                skipped: vec![],
+            };
+            Box::pin(async move { Ok(report) })
+        }
+        fn restart_service<'a>(&'a self, unit: &'a str, user: bool) -> BoxFuture<'a, OpResult> {
+            self.log(&format!("restart {unit} user={user}"))
         }
         fn power(&self, a: Power) -> BoxFuture<'_, OpResult> {
             self.log(if a == Power::Off { "off" } else { "reboot" })
@@ -364,6 +471,73 @@ mod tests {
             zbus::block_on(a.confirm(":1.1", &r.request_id.unwrap()));
             assert_eq!(calls(&ops).last().unwrap(), call);
         }
+    }
+
+    #[test]
+    fn health_check_offers_fixes_that_still_ask_first() {
+        let (a, ops) = assistant();
+        let r = zbus::block_on(a.ask(":1.1", "What's wrong with my computer?"));
+        assert_eq!(r.status, ReplyStatus::Done);
+        assert_eq!(r.capability.as_deref(), Some("system.health"));
+        assert!(r.message.starts_with("Found 7 problems."), "{}", r.message);
+        assert_eq!(calls(&ops), vec!["health"], "nothing but the check ran");
+
+        // Invalid or unknown fixes and repeats are not offered.
+        let labels: Vec<&str> = r.actions.iter().map(|a| a.label.as_str()).collect();
+        assert_eq!(labels, ["Turn Wi-Fi on", "Open Storage settings", "Start cups again"]);
+        let (wifi, storage, unit) = (&r.actions[0], &r.actions[1], &r.actions[2]);
+        assert_eq!(wifi.question.as_deref(), Some("Turn Wi-Fi on?"));
+        assert_eq!(storage.question, None, "opening a page changes nothing");
+        assert!(unit.question.as_deref().unwrap().contains("administrator"));
+
+        // Actions belong to the caller that asked, like any confirmation.
+        let stolen = zbus::block_on(a.confirm(":1.99", &wifi.request_id));
+        assert_eq!(stolen.status, ReplyStatus::Error);
+        assert_eq!(calls(&ops), vec!["health"]);
+
+        for (action, call) in [
+            (wifi, "wifi"),
+            (storage, "settings storage"),
+            (unit, "restart cups.service user=false"),
+        ] {
+            let done = zbus::block_on(a.confirm(":1.1", &action.request_id));
+            assert_eq!(done.status, ReplyStatus::Done, "{call}");
+            assert_eq!(calls(&ops).last().unwrap(), call);
+        }
+        // Single use.
+        let again = zbus::block_on(a.confirm(":1.1", &wifi.request_id));
+        assert_eq!(again.status, ReplyStatus::Error);
+    }
+
+    #[test]
+    fn fixes_map_onto_existing_intents() {
+        assert_eq!(fix_intent(&Fix::Restart), Some(Intent::Reboot));
+        assert_eq!(fix_intent(&Fix::TurnWifiOn), Some(Intent::SetWifi { enabled: true }));
+        assert_eq!(
+            fix_intent(&Fix::OpenSettings { page: "updates".into() }),
+            Some(Intent::OpenSettings {
+                page: SettingsPage::Updates
+            })
+        );
+        for page in mados_api::health::FIX_PAGES {
+            assert!(fix_intent(&Fix::OpenSettings { page: page.into() }).is_some(), "{page}");
+        }
+        assert_eq!(fix_intent(&Fix::OpenSettings { page: "x".into() }), None);
+    }
+
+    #[test]
+    fn restart_service_is_validated() {
+        let bad = Intent::RestartService {
+            unit: "../../x".into(),
+            user: true,
+        };
+        assert!(bad.validate().is_err());
+        assert!(
+            Intent::from_provider_json(r#"{"intent":"restart_service","unit":"cups.service","user":false}"#).is_ok()
+        );
+        assert!(
+            Intent::from_provider_json(r#"{"intent":"restart_service","unit":"cups.mount","user":false}"#).is_err()
+        );
     }
 
     #[test]

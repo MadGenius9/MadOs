@@ -8,6 +8,9 @@
 //!
 //! MOCK_DENY=1 makes every mock refuse changes, like polkit would.
 //! MOCK_NO_BATTERY=1 serves a desktop virtual machine instead of a laptop.
+//! MOCK_FAILED_UNITS=cups.service=CUPS Scheduler,… makes systemd report
+//! failed units (Health check); restarting one clears it unless its name
+//! contains "broken".
 
 #[path = "../tests/common/mod.rs"]
 mod common;
