@@ -198,7 +198,7 @@ def validate_update_signing() -> None:
         # Staging with a (test) public key installs the policy; without one, nothing.
         bins = Path(td) / "bin"
         bins.mkdir()
-        for b in ("madosctl", "mados-settings", "mados-first-run", "mados-ai", "mados-daemon"):
+        for b in ("madosctl", "mados-settings", "mados-first-run", "mados-ask", "mados-ai", "mados-daemon"):
             (bins / b).touch()
         for key in (ROOT / "tests/config/fixtures/not-the-update-key.pub", Path(td) / "absent.pub"):
             dest = Path(td) / f"stage-{key.stem}"
@@ -381,6 +381,17 @@ def validate_staging(tree: Path) -> None:
     kded = tree / "usr/share/mados/xdg/kded5rc"
     check(kded.exists() and "[Module-kded_plasma_welcome]\nautoload=false" in kded.read_text(),
           "KDE Welcome Center autostart must be off (MadOS first-run window replaces it)")
+    # Ask bar (ADR-008): Meta+Space through kglobalaccel's desktop-file defaults.
+    names_rs = (ROOT / "crates/mados-core/src/names.rs").read_text()
+    m = re.search(r'pub const ASK_SHORTCUT: &str = "([^"]+)";', names_rs)
+    check(m is not None, "names.rs must define ASK_SHORTCUT")
+    for rel in ("usr/share/applications/org.mados.Ask.desktop", "usr/share/kglobalaccel/org.mados.Ask.desktop"):
+        f = tree / rel
+        check(f.exists(), f"{rel} not staged")
+        if f.exists() and m:
+            text = f.read_text()
+            check(f"\nX-KDE-Shortcuts={m.group(1)}\n" in text, f"{rel}: X-KDE-Shortcuts must be {m.group(1)} (names.rs)")
+            check("\nExec=mados-ask\n" in text, f"{rel}: must start mados-ask")
     env_script = tree / "etc/xdg/plasma-workspace/env/10-mados-xdg.sh"
     check(env_script.exists(), "Plasma env script not staged")
     check(not (tree / "etc/xdg/kdeglobals").exists(), "must not overwrite /etc/xdg/kdeglobals (use /usr/share/mados/xdg)")

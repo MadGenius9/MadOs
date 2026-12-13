@@ -20,6 +20,12 @@ pub const SYSTEM_INTERFACE: &str = "org.mados.System1";
 pub const ASSISTANT_BUS_NAME: &str = "org.mados.Assistant1";
 pub const ASSISTANT_OBJECT_PATH: &str = "/org/mados/Assistant1";
 
+/// Application id (and session-bus name) of the Ask bar, `mados-ask`.
+pub const ASK_APP_ID: &str = "org.mados.Ask";
+/// Default global shortcut that opens the Ask bar (KDE key-sequence syntax,
+/// `X-KDE-Shortcuts` in its kglobalaccel desktop file).
+pub const ASK_SHORTCUT: &str = "Meta+Space";
+
 /// polkit action ids (see system/usr/share/polkit-1/actions/org.mados.system.policy).
 pub const ACTION_POWER: &str = "org.mados.system.power";
 /// Check the update source for a newer image (network fetch of metadata).

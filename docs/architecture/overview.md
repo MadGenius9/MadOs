@@ -11,6 +11,7 @@ are **not** presented as MadOS technology.
 ```
 ┌────────────────────────────────────────────────────────────────────┐
 │ MadOS applications        mados-settings (GTK 4)   madosctl (CLI)  │  MadOS-owned
+│                           mados-ask (Ask bar, Meta+Space)          │
 │                           mados-ai (assistant service, user)       │
 ├────────────────────────────────────────────────────────────────────┤
 │ MadOS system API (D-Bus)  org.mados.System1   (mados-daemon, root) │  MadOS-owned
@@ -63,6 +64,7 @@ are **not** presented as MadOS technology.
 | **mados-daemon** (system service; part of *mados-permissions*) | implemented | `services/mados-daemon`: `org.mados.System1`; polkit-checked power actions via logind; bootc status |
 | **mados-permissions** | partial | polkit actions in `system/templates/org.mados.system.policy`, enforced in mados-daemon; assistant policy in `services/mados-ai/src/policy.rs` |
 | **mados-ai** | partial (architecture + rule-based provider) | `services/mados-ai`; see [ADR-003](ADR-003-mados-ai.md) |
+| **mados-ask** (Ask bar) | implemented | `apps/mados-ask` (GTK 4): Meta+Space anywhere opens a bar that talks to `org.mados.Assistant1` (Ask/Confirm/Cancel only); the shortcut is a kglobalaccel desktop-file default; see [ADR-008](ADR-008-ask-bar.md) |
 | **mados-settings** | partial | `apps/mados-settings` (GTK 4); see "Settings" below |
 | **mados-about** | implemented | the About page of mados-settings (`mados-settings --page=about`), `madosctl about` |
 | **mados-update** | partial | check/install/roll back via mados-daemon + Settings; signed publishing in CI (waits for the signing key) and signature policy in the image; automatic rollback of updates that fail the boot health check (greenboot + `madosctl health-check`); see [ADR-004](ADR-004-updates.md) |
@@ -117,6 +119,8 @@ Errors: `org.mados.System1.Error.NotAuthorized`, `…Error.Failed`, `…Error.Bu
 `Ask(s) → s`, `Confirm(s) → s`, `Cancel(s)`, properties `Provider` and `Local`
 (true when requests are processed on the device). Replies are
 JSON `AssistantReply` (`crates/mados-api/src/lib.rs`).
+Clients: Settings → Assistant and the Ask bar (`mados-ask`, Meta+Space,
+ADR-008), each on one connection, since confirmations are bound to the caller.
 
 `org.mados.Settings` (session bus, `/org/mados/Settings`, mados-settings):
 the GApplication's `org.freedesktop.Application` interface with one action,
@@ -214,3 +218,4 @@ target rather than from screenshots. See [testing.md](../development/testing.md)
 - [ADR-005](ADR-005-ui-toolkit.md) — GTK 4 + Rust for MadOS system applications
 - [ADR-006](ADR-006-account-labels.md) — Account database labels on installed systems (restorecon at boot)
 - [ADR-007](ADR-007-app-store.md) — App store: KDE Discover with Flathub on by default
+- [ADR-008](ADR-008-ask-bar.md) — Ask bar on Meta+Space (KDE global shortcut, assistant over D-Bus)

@@ -34,9 +34,13 @@ BINARIES = {
     "madosctl": "usr/bin/madosctl",
     "mados-settings": "usr/bin/mados-settings",
     "mados-first-run": "usr/bin/mados-first-run",
+    "mados-ask": "usr/bin/mados-ask",
     "mados-ai": "usr/libexec/mados/mados-ai",
     "mados-daemon": "usr/libexec/mados/mados-daemon",
 }
+# Default Ask bar shortcut; keep in step with mados_core::names::ASK_SHORTCUT
+# (tests/config/validate.py compares them).
+ASK_SHORTCUT = "Meta+Space"
 DEV_USER_RE = re.compile(r"^[a-z_][a-z0-9_-]{0,31}$")
 # A registry repository without tag or digest, lowercase (OCI distribution spec).
 IMAGE_REPO_RE = re.compile(r"^[a-z0-9]+([.-][a-z0-9]+)*(:[0-9]+)?(/[a-z0-9]+([._-][a-z0-9]+)*)+$")
@@ -227,6 +231,24 @@ Icon={pid}-logo
 Categories=System;
 """,
     )
+
+    # Ask bar (ADR-008): in the menu, and on Meta+Space everywhere. KDE's
+    # global shortcut daemon (kglobalaccel) reads default shortcuts from
+    # desktop files in share/kglobalaccel; the shortcut key comes from
+    # mados_core::names::ASK_SHORTCUT. Users can change it in System Settings.
+    ask_entry = f"""[Desktop Entry]
+Type=Application
+Name=Ask {name}
+Comment=Ask the {name} assistant
+Exec=mados-ask
+Icon={pid}-logo
+Categories=Utility;
+Keywords=assistant;ask;help;search;
+StartupNotify=false
+X-KDE-Shortcuts={ASK_SHORTCUT}
+"""
+    write(dest, "usr/share/applications/org.mados.Ask.desktop", ask_entry)
+    write(dest, "usr/share/kglobalaccel/org.mados.Ask.desktop", ask_entry)
 
     # polkit policy.
     policy = (ROOT / "system/templates/org.mados.system.policy").read_text()
