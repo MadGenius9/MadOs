@@ -10,6 +10,7 @@
 #   make vm            boot the newest disk image in QEMU
 #   make vm-iso        boot the newest installer ISO in QEMU (scratch disk)
 #   make smoke         automated boot/session/network/reboot/shutdown test
+#   make rollback-test stage a broken update in a VM, check it is rolled back
 #   make iso-test      unattended install from the ISO, then smoke-test it
 #   make iso-test-interactive  install through the installer's text UI, then
 #                      smoke-test it
@@ -24,7 +25,7 @@ VERSION := $(shell $(PYTHON) scripts/product.py version)
 STAGING := out/staging
 
 .PHONY: all setup build build-release stage test test-unit test-lint test-config \
-        test-harness image disk iso vm vm-iso smoke iso-test iso-test-interactive update-base publish \
+        test-harness image disk iso vm vm-iso smoke rollback-test iso-test iso-test-interactive update-base publish \
         clean version help
 
 all: build
@@ -85,6 +86,9 @@ vm-iso:
 
 smoke:
 	$(PYTHON) tests/smoke/vm_smoke.py --require-session --require-apps
+
+rollback-test:
+	$(PYTHON) tests/smoke/rollback_test.py
 
 iso-test:
 	$(PYTHON) tests/smoke/iso_install.py

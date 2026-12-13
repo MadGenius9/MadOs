@@ -1,5 +1,5 @@
-//! Mock systemd-logind: the calling user's graphical session and
-//! Session.SetBrightness, which records requests.
+//! Mock systemd-logind: the calling user's graphical session,
+//! Session.SetBrightness, which records requests, and Manager.CanSuspend.
 
 use std::sync::{Arc, Mutex};
 use zbus::interface;
@@ -14,6 +14,15 @@ impl User {
     #[zbus(property)]
     fn display(&self) -> (String, OwnedObjectPath) {
         ("2".into(), ObjectPath::try_from(SESSION_PATH).unwrap().into())
+    }
+}
+
+pub struct Manager;
+
+#[interface(name = "org.freedesktop.login1.Manager")]
+impl Manager {
+    fn can_suspend(&self) -> String {
+        "yes".into()
     }
 }
 
@@ -39,6 +48,8 @@ pub async fn serve(address: &str, deny: bool) -> (zbus::Connection, Arc<Mutex<Ve
     let conn = zbus::connection::Builder::address(address)
         .unwrap()
         .name("org.freedesktop.login1")
+        .unwrap()
+        .serve_at("/org/freedesktop/login1", Manager)
         .unwrap()
         .serve_at("/org/freedesktop/login1/user/self", User)
         .unwrap()

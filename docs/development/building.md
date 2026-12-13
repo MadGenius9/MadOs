@@ -78,8 +78,9 @@ Anaconda-installed bootc systems. The qcow2 path is the primary 0.1 artifact.
 
 ## Developing the Settings UI without a full system
 
-`mados-api` ships mock NetworkManager, BlueZ, AccountsService and logind
-services. On any machine with `dbus-daemon`:
+`mados-api` ships mock NetworkManager, BlueZ, AccountsService, logind,
+UPower, power-profiles, systemd and PowerDevil services. On any machine with
+`dbus-daemon`:
 
 ```sh
 addr=$(dbus-daemon --session --print-address=1 --fork)
@@ -88,6 +89,10 @@ DBUS_SYSTEM_BUS_ADDRESS=$addr cargo run -p mados-settings -- --page=network
 ```
 
 `MOCK_DENY=1` makes the mocks refuse changes, like polkit would.
+For `--page=power`, also set `DBUS_SESSION_BUS_ADDRESS=$addr` for Settings
+(PowerDevil is on the session bus) and `XDG_CONFIG_HOME` to a scratch folder
+(the page writes `powerdevilrc` there); `MOCK_NO_BATTERY=1` serves a desktop
+virtual machine instead of a laptop.
 `cargo run -p mados-daemon --example dev-system-service` serves the real
 `org.mados.System1` implementation with an allow-all authorizer and a
 simulated bootc for `--page=updates` and `--page=power` (development only;

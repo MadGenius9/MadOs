@@ -4,9 +4,11 @@
 //!   madosctl about [--json]     system information (local, unprivileged)
 //!   madosctl update-status      deployment status via org.mados.System1
 //!   madosctl boot-report        boot/session marker for VM smoke tests
+//!   madosctl health-check       boot health check for automatic rollback (greenboot)
 //!   madosctl session-check      dev images: launch default apps, check audio
 
 mod boot_report;
+mod health;
 mod session_check;
 
 use mados_core::sysinfo::{self, format_bytes, SessionEnv};
@@ -30,10 +32,11 @@ fn main() {
         }
         ["update-status"] => update_status(),
         ["boot-report", rest @ ..] => boot_report::run(rest),
+        ["health-check", rest @ ..] => health::run(rest),
         ["session-check", rest @ ..] => session_check::run(rest),
         _ => {
             eprintln!(
-                "usage: madosctl version | about [--json] | update-status | boot-report [--session-timeout SECS] | session-check [--timeout SECS]"
+                "usage: madosctl version | about [--json] | update-status | boot-report [--session-timeout SECS] | health-check [--wait SECS] | session-check [--timeout SECS]"
             );
             2
         }

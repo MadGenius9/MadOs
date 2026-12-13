@@ -15,6 +15,7 @@ from __future__ import annotations
 import argparse
 import configparser
 import json
+import os
 import re
 import shlex
 import shutil
@@ -406,6 +407,27 @@ def validate_staging(tree: Path) -> None:
     check(link.is_symlink() == (variant == "dev"), "session check must be enabled only in dev variant")
     if link.is_symlink():
         check(link.resolve() == session_check.resolve(), "session check enable link must point at the unit")
+    # Automatic rollback (ADR-004): every image runs the MadOS health check;
+    # only dev images carry the rollback test's simulated broken update.
+    health = tree / "usr/lib/greenboot/check/required.d/50-mados-health.sh"
+    check(health.is_file() and os.access(health, os.X_OK), "greenboot health check must be installed and executable")
+    if health.is_file():
+        check("/usr/bin/madosctl health-check" in health.read_text(), "greenboot health check must run madosctl health-check")
+    trigger = tree / "usr/lib/systemd/system/greenboot-set-rollback-trigger.service.d/50-mados-stop-at-shutdown.conf"
+    check(trigger.is_file() and "Conflicts=final.target" in trigger.read_text(),
+          "greenboot rollback trigger must be stopped at shutdown (greenboot-rs#218)")
+    preset = (tree / "usr/lib/systemd/system-preset/50-mados.preset").read_text()
+    for unit in ("greenboot-healthcheck.service", "greenboot-set-rollback-trigger.service"):
+        check(f"enable {unit}" in preset, f"{unit} must be enabled by preset")
+    broken = tree / "usr/lib/greenboot/check/required.d/90-mados-test-broken-update.sh"
+    check(broken.exists() == (variant == "dev"), "simulated broken-update check must exist only in dev variant")
+    rb_unit = tree / "usr/lib/systemd/system/mados-rollback-test.service"
+    check(rb_unit.exists() == (variant == "dev"), "rollback test unit must exist only in dev variant")
+    if rb_unit.exists():
+        check("ConditionCredential=mados.rollback-test" in rb_unit.read_text(),
+              "rollback test must run only in VMs given its credential")
+    rb_link = tree / "usr/lib/systemd/system/multi-user.target.wants/mados-rollback-test.service"
+    check(rb_link.is_symlink() == (variant == "dev"), "rollback test must be enabled only in dev variant")
     creds = [
         str(p.relative_to(tree))
         for p in tree.rglob("*")

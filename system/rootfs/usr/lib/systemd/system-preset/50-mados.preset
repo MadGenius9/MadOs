@@ -2,5 +2,8 @@
 enable mados-boot-report.service
 enable mados-account-labels.service
 enable mados-flathub.service
+# Automatic rollback of updates that fail the boot health check (ADR-004).
+enable greenboot-healthcheck.service
+enable greenboot-set-rollback-trigger.service
 # Flathub replaces Fedora's own Flatpak remote, so Discover shows one source.
 disable flatpak-add-fedora-repos.service

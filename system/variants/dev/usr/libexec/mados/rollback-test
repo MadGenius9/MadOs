@@ -1,0 +1,61 @@
+#!/bin/sh
+# DEVELOPMENT IMAGES ONLY: the automatic-rollback VM test (ADR-004), run by
+# mados-rollback-test.service on each boot of a VM started with the
+# mados.rollback-test credential. Prints MADOS_ROLLBACK_TEST markers that
+# tests/smoke/rollback_test.py reads from the serial console:
+#
+#   1st boot     greenboot must be green; remember this deployment as the good
+#                one, stage a copy of it with mados.test_broken_update=1 (its
+#                health check then fails, see 90-mados-test-broken-update.sh)
+#                and reboot into it                  -> phase=staged
+#   broken boots greenboot marks them red and reboots -> phase=broken-boot
+#   last boot    greenboot has restored the good deployment -> result=pass|fail
+set -u
+
+state=/var/lib/mados/rollback-test
+broken_karg=mados.test_broken_update=1
+
+marker() { echo "MADOS_ROLLBACK_TEST $*"; }
+fail() { marker "result=fail $*"; exit 1; }
+# checksum.serial of a deployment in `bootc status` (booted, rollback, staged).
+deployment() {
+    /usr/bin/bootc status --format=json --format-version=1 \
+        | /usr/bin/jq -r ".status.$1.ostree // empty | \"\(.checksum).\(.deploySerial)\""
+}
+grubvar() { /usr/bin/grub2-editenv /boot/grub2/grubenv list | sed -n "s/^$1=//p"; }
+
+booted=$(deployment booted)
+[ -n "$booted" ] || fail "reason=no-booted-deployment"
+
+if grep -qw "$broken_karg" /proc/cmdline; then
+    # greenboot normally reboots before this runs; print what it left.
+    marker "phase=broken-boot booted=$booted greenboot=$(systemctl is-active greenboot-healthcheck.service) boot_counter=$(grubvar boot_counter)"
+    exit 0
+fi
+
+if [ ! -f "$state/good" ]; then
+    gb=$(systemctl is-active greenboot-healthcheck.service)
+    [ "$gb" = active ] || fail "reason=greenboot-$gb-before-test"
+    grep -q boot_counter /boot/grub2/grub.cfg || fail "reason=grub-without-boot-counter"
+    mkdir -p "$state"
+    echo "$booted" > "$state/good"
+    /usr/bin/rpm-ostree kargs --append="$broken_karg" >/dev/null || fail "reason=staging-failed"
+    marker "phase=staged good=$booted staged=$(deployment staged)"
+    systemctl reboot --no-block
+    exit 0
+fi
+
+good=$(cat "$state/good")
+rollback=$(deployment rollback)
+queued=$(/usr/bin/bootc status --format=json --format-version=1 | /usr/bin/jq -r '.status.rollbackQueued // false')
+red=$(journalctl -o cat -u greenboot-healthcheck.service --grep 'Greenboot error' | grep -c 'Greenboot error')
+rolled=$(journalctl -o cat -u greenboot-healthcheck.service --grep 'Rollback successful|GRUB kernel fallback detected' \
+    | grep -c -E 'Rollback successful|GRUB kernel fallback detected')
+detail="booted=$booted good=$good rollback=$rollback rollback_queued=$queued red_boots=$red rollbacks=$rolled \
+greenboot=$(systemctl is-active greenboot-healthcheck.service) boot_counter=$(grubvar boot_counter)"
+if [ "$booted" = "$good" ] && [ -n "$rollback" ] && [ "$rollback" != "$good" ] && [ "$queued" = false ] \
+    && [ "$red" -ge 1 ] && [ "$rolled" -ge 1 ]; then
+    marker "result=pass $detail"
+else
+    fail "$detail"
+fi

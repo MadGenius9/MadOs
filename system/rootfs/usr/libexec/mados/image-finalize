@@ -20,6 +20,13 @@ for unit in mados-boot-report.service mados-account-labels.service mados-flathub
     systemctl preset "$unit"
     log "enabled $unit"
 done
+# Automatic rollback (ADR-004): greenboot's health check, and the trigger that
+# records a staged update so an unhealthy one can be rolled back.
+for unit in greenboot-healthcheck.service greenboot-set-rollback-trigger.service; do
+    systemctl preset "$unit"
+    systemctl is-enabled -q "$unit" || { log "$unit was not enabled"; exit 1; }
+    log "enabled $unit"
+done
 # Fedora's Flatpak remote is replaced by Flathub (ADR-007).
 systemctl preset flatpak-add-fedora-repos.service
 log "flatpak-add-fedora-repos.service: $(systemctl is-enabled flatpak-add-fedora-repos.service || true)"

@@ -371,6 +371,13 @@ docker:
         if not link.is_symlink():
             link.symlink_to("../mados-session-check.service")
         notes.append("dev variant: mados-session-check.service enabled")
+        # The rollback test unit only runs in VMs given its credential.
+        wants = dest / "usr/lib/systemd/system/multi-user.target.wants"
+        wants.mkdir(parents=True, exist_ok=True)
+        link = wants / "mados-rollback-test.service"
+        if not link.is_symlink():
+            link.symlink_to("../mados-rollback-test.service")
+        notes.append("dev variant: mados-rollback-test.service enabled (runs only with its VM credential)")
     return notes
 
 
