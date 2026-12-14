@@ -58,7 +58,10 @@ fn serve() -> zbus::Result<()> {
         let provider = inner.provider_name().to_string();
         let _conn = zbus::connection::Builder::session()?
             .name(names::ASSISTANT_BUS_NAME)?
-            .serve_at(names::ASSISTANT_OBJECT_PATH, AssistantService { inner })?
+            .serve_at(
+                names::ASSISTANT_OBJECT_PATH,
+                AssistantService::new(inner, Config::default_path()),
+            )?
             .build()
             .await?;
         log_info!("serving {} (provider: {provider})", names::ASSISTANT_BUS_NAME);
