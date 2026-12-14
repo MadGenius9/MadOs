@@ -1,13 +1,14 @@
-//! Production backends: polkit, logind and bootc.
+//! Production backends: polkit, logind, bootc and system cleanup.
 
-use crate::{Authorizer, BoxFuture, PowerAction, PowerBackend, UpdateBackend};
+use crate::{Authorizer, BoxFuture, CleanupBackend, PowerAction, PowerBackend, UpdateBackend};
+use mados_api::cleanup::{self, disk_usage, Entry, Item, Outcome};
 use mados_api::{Deployment, UpdateStatus};
 use mados_core::log_warn;
 use serde_json::Value;
 use std::collections::HashMap;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime};
 use zbus::zvariant::Value as ZValue;
 use zbus::{proxy, Connection};
 
@@ -167,17 +168,45 @@ fn unavailable(message: impl Into<String>) -> UpdateStatus {
 }
 
 /// Runs bootc with fixed arguments and a deadline; returns stdout.
-fn run_bootc(bootc: &std::path::Path, args: &[&str], timeout: Duration) -> Result<String, String> {
+fn run_bootc(bootc: &Path, args: &[&str], timeout: Duration) -> Result<String, String> {
     if !bootc.exists() {
         return Err("bootc is not installed; this system is not image-based".into());
     }
-    let mut child = Command::new(bootc)
+    match run_program(bootc, args, timeout, b"")? {
+        (true, out, _) => Ok(out),
+        (false, _, err) => {
+            log_warn!("bootc {} failed: {err}", args.join(" "));
+            Err(format!("bootc {} failed: {err}", args.join(" ")))
+        }
+    }
+}
+
+/// Runs `program` (absolute path) with fixed `args`, `input` on stdin, the C
+/// locale and a deadline. Returns (succeeded, stdout, stderr); `Err` when it
+/// could not run or timed out.
+fn run_program(
+    program: &Path,
+    args: &[&str],
+    timeout: Duration,
+    input: &[u8],
+) -> Result<(bool, String, String), String> {
+    let name = program
+        .file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    let mut child = Command::new(program)
         .args(args)
-        .stdin(Stdio::null())
+        // Output is parsed and logged; keep it in one language.
+        .env("LC_ALL", "C")
+        .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .spawn()
-        .map_err(|e| format!("cannot run bootc: {e}"))?;
+        .map_err(|e| format!("cannot run {name}: {e}"))?;
+    if let Some(mut stdin) = child.stdin.take() {
+        // A closed pipe (the program did not read) is fine.
+        let _ = std::io::Write::write_all(&mut stdin, input);
+    }
     // Drain pipes on threads so a chatty child cannot block on a full pipe.
     let mut out_pipe = child.stdout.take().expect("piped");
     let mut err_pipe = child.stderr.take().expect("piped");
@@ -199,24 +228,22 @@ fn run_bootc(bootc: &std::path::Path, args: &[&str], timeout: Duration) -> Resul
             Ok(None) => {
                 let _ = child.kill();
                 let _ = child.wait();
-                log_warn!("bootc {} timed out after {timeout:?}", args.join(" "));
-                return Err(format!("bootc {} timed out", args.join(" ")));
+                log_warn!("{name} {} timed out after {timeout:?}", args.join(" "));
+                return Err(format!("{name} {} timed out", args.join(" ")));
             }
-            Err(e) => return Err(format!("bootc wait failed: {e}")),
+            Err(e) => return Err(format!("{name} wait failed: {e}")),
         }
     };
     let stdout = String::from_utf8_lossy(&out_t.join().unwrap_or_default()).into_owned();
     let stderr = String::from_utf8_lossy(&err_t.join().unwrap_or_default())
         .trim()
         .to_string();
-    if !status.success() {
-        log_warn!("bootc {} failed: {stderr}", args.join(" "));
-        return Err(format!("bootc {} failed: {stderr}", args.join(" ")));
-    }
-    Ok(stdout)
+    // Failures are logged by the caller: for some (Flatpak answering "n")
+    // a non-zero exit is the expected answer.
+    Ok((status.success(), stdout, stderr))
 }
 
-fn run_bootc_status(bootc: &std::path::Path, timeout: Duration) -> UpdateStatus {
+fn run_bootc_status(bootc: &Path, timeout: Duration) -> UpdateStatus {
     match run_bootc(bootc, &["status", "--format=json", "--format-version=1"], timeout) {
         Ok(json) => parse_bootc_status(&json),
         Err(e) => unavailable(e),
@@ -258,6 +285,275 @@ pub fn parse_bootc_status(json: &str) -> UpdateStatus {
             None
         },
         booted,
+    }
+}
+
+// ---------------------------------------------------------------- cleanup
+
+/// Upper bound for vacuuming the journal or removing runtimes.
+const CLEANUP_TIMEOUT: Duration = Duration::from_secs(10 * 60);
+/// Upper bound for asking Flatpak what is unused.
+const FLATPAK_LIST_TIMEOUT: Duration = Duration::from_secs(60);
+
+/// The system part of "Free up space", on the real system.
+pub struct SystemCleanup {
+    /// `/` (a test directory in tests).
+    pub root: PathBuf,
+    pub journalctl: PathBuf,
+    pub flatpak: PathBuf,
+}
+
+impl Default for SystemCleanup {
+    fn default() -> Self {
+        Self {
+            root: PathBuf::from("/"),
+            journalctl: PathBuf::from("/usr/bin/journalctl"),
+            flatpak: PathBuf::from("/usr/bin/flatpak"),
+        }
+    }
+}
+
+/// journald's archived files: `system@….journal`, `user-1000@….journal~`.
+/// The active files (`system.journal`) are never counted or removed.
+pub fn is_archived_journal(name: &str) -> bool {
+    name.contains('@') && (name.ends_with(".journal") || name.ends_with(".journal~"))
+}
+
+fn older_than(m: &std::fs::Metadata, now: SystemTime, days: u64) -> bool {
+    m.modified()
+        .ok()
+        .and_then(|t| now.duration_since(t).ok())
+        .is_some_and(|age| age > Duration::from_secs(days * 86_400))
+}
+
+/// Parses the list `flatpak uninstall --unused` prints before its question:
+/// `  1.\t\torg.freedesktop.Platform\t23.08\tr` → ("org.freedesktop.Platform", "23.08").
+pub fn parse_unused_runtimes(out: &str) -> Vec<(String, String)> {
+    out.lines()
+        .filter_map(|l| {
+            let f: Vec<&str> = l.split('\t').map(str::trim).filter(|f| !f.is_empty()).collect();
+            let n = f.first()?.strip_suffix('.')?;
+            (!n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()) && f.len() >= 3)
+                .then(|| (f[1].to_string(), f[2].to_string()))
+        })
+        .collect()
+}
+
+/// Parses a size as Flatpak prints it (GLib's `g_format_size`, SI units):
+/// "789.5 kB", "1.2 GB", "512 bytes".
+pub fn parse_flatpak_size(s: &str) -> Option<u64> {
+    let s = s.trim().replace('\u{a0}', " ");
+    let (num, unit) = s.split_once(' ')?;
+    let num: f64 = num.replace(',', ".").parse().ok()?;
+    let mult = match unit.trim() {
+        "bytes" | "byte" | "B" => 1.0,
+        "kB" => 1e3,
+        "MB" => 1e6,
+        "GB" => 1e9,
+        "TB" => 1e12,
+        _ => return None,
+    };
+    Some((num * mult) as u64)
+}
+
+/// Installed size by (id, branch) from `flatpak list --columns=application,branch,size`.
+pub fn parse_runtime_sizes(out: &str) -> Vec<((String, String), u64)> {
+    out.lines()
+        .filter_map(|l| {
+            let f: Vec<&str> = l.split('\t').map(str::trim).collect();
+            let [id, branch, size] = f.as_slice() else { return None };
+            Some(((id.to_string(), branch.to_string()), parse_flatpak_size(size)?))
+        })
+        .collect()
+}
+
+impl SystemCleanup {
+    fn journal(&self, now: SystemTime) -> Entry {
+        let mut e = Entry::new(Item::SystemLogs);
+        let Ok(machines) = std::fs::read_dir(self.root.join("var/log/journal")) else {
+            return e;
+        };
+        for dir in machines
+            .filter_map(|d| d.ok())
+            .filter(|d| d.file_type().is_ok_and(|t| t.is_dir()))
+        {
+            let Ok(files) = std::fs::read_dir(dir.path()) else {
+                continue;
+            };
+            for f in files.filter_map(|f| f.ok()) {
+                let Ok(m) = f.metadata() else { continue };
+                if m.is_file()
+                    && is_archived_journal(&f.file_name().to_string_lossy())
+                    && older_than(&m, now, cleanup::LOG_AGE_DAYS)
+                {
+                    e.bytes += disk_usage(&m);
+                    e.count += 1;
+                }
+            }
+        }
+        e
+    }
+
+    fn coredump_dir(&self) -> PathBuf {
+        self.root.join("var/lib/systemd/coredump")
+    }
+
+    fn crash_reports(&self) -> Entry {
+        let mut e = Entry::new(Item::CrashReports);
+        if let Ok(rd) = std::fs::read_dir(self.coredump_dir()) {
+            for f in rd.filter_map(|f| f.ok()) {
+                if let Ok(m) = f.metadata() {
+                    if m.is_file() {
+                        e.bytes += disk_usage(&m);
+                        e.count += 1;
+                    }
+                }
+            }
+        }
+        e
+    }
+
+    /// Asks Flatpak which system runtimes are unused. Flatpak has no
+    /// dry run, so it is asked to uninstall them and told "n" at its
+    /// question; nothing changes.
+    fn runtimes(&self) -> Entry {
+        let mut e = Entry::new(Item::UnusedRuntimes);
+        if !self.flatpak.exists() {
+            return e;
+        }
+        let unused = match run_program(
+            &self.flatpak,
+            &["uninstall", "--system", "--unused"],
+            FLATPAK_LIST_TIMEOUT,
+            b"n\n",
+        ) {
+            // Exit status 1 is the answer "n"; the list comes first either way.
+            Ok((_, out, _)) => parse_unused_runtimes(&out),
+            Err(why) => return Entry::failed(Item::UnusedRuntimes, why),
+        };
+        if unused.is_empty() {
+            return e;
+        }
+        let sizes = match run_program(
+            &self.flatpak,
+            &["list", "--system", "--runtime", "--columns=application,branch,size"],
+            FLATPAK_LIST_TIMEOUT,
+            b"",
+        ) {
+            Ok((true, out, _)) => parse_runtime_sizes(&out),
+            _ => Vec::new(),
+        };
+        e.count = unused.len() as u64;
+        for r in &unused {
+            e.bytes += sizes.iter().find(|(k, _)| k == r).map(|(_, b)| *b).unwrap_or(0);
+        }
+        e.names = unused
+            .iter()
+            .take(5)
+            .map(|(id, branch)| format!("{id} {branch}"))
+            .collect();
+        e
+    }
+
+    pub fn scan_now(&self) -> Vec<Entry> {
+        let now = SystemTime::now();
+        vec![self.journal(now), self.crash_reports(), self.runtimes()]
+    }
+
+    fn clean_item(&self, item: Item) -> Result<u64, String> {
+        match item {
+            Item::SystemLogs => {
+                let before = self.journal(SystemTime::now()).bytes;
+                if before == 0 {
+                    return Ok(0);
+                }
+                let arg = format!("--vacuum-time={}d", cleanup::LOG_AGE_DAYS);
+                match run_program(&self.journalctl, &[arg.as_str()], CLEANUP_TIMEOUT, b"")? {
+                    (true, ..) => Ok(before.saturating_sub(self.journal(SystemTime::now()).bytes)),
+                    (false, _, err) => Err(format!("journalctl failed: {err}")),
+                }
+            }
+            Item::CrashReports => {
+                let mut freed = 0;
+                let mut error = None;
+                if let Ok(rd) = std::fs::read_dir(self.coredump_dir()) {
+                    for f in rd.filter_map(|f| f.ok()) {
+                        let Ok(m) = f.metadata() else { continue };
+                        if !m.is_file() {
+                            continue;
+                        }
+                        match std::fs::remove_file(f.path()) {
+                            Ok(()) => freed += disk_usage(&m),
+                            Err(e) => error = Some(e.to_string()),
+                        }
+                    }
+                }
+                match error {
+                    Some(e) if freed == 0 => Err(e),
+                    _ => Ok(freed),
+                }
+            }
+            Item::UnusedRuntimes => {
+                let before = self.runtimes();
+                if let Some(p) = before.problem {
+                    return Err(p);
+                }
+                if before.count == 0 {
+                    return Ok(0);
+                }
+                match run_program(
+                    &self.flatpak,
+                    &["uninstall", "--system", "--unused", "--noninteractive", "-y"],
+                    CLEANUP_TIMEOUT,
+                    b"",
+                )? {
+                    (true, ..) => Ok(before.bytes.saturating_sub(self.runtimes().bytes)),
+                    (false, _, err) => Err(format!("flatpak failed: {err}")),
+                }
+            }
+            other => Err(format!("{} is not a system item", other.id())),
+        }
+    }
+
+    pub fn clean_now(&self, items: &[Item]) -> Outcome {
+        let mut out = Outcome {
+            schema: cleanup::CLEANUP_SCHEMA,
+            ..Default::default()
+        };
+        for item in Item::SYSTEM.into_iter().filter(|i| items.contains(i)) {
+            match self.clean_item(item) {
+                Ok(b) => out.freed.push((item, b)),
+                Err(e) => {
+                    log_warn!("cleanup of {} failed: {e}", item.id());
+                    out.failed.push((item, e));
+                }
+            }
+        }
+        out
+    }
+}
+
+impl CleanupBackend for SystemCleanup {
+    fn scan(&self) -> BoxFuture<'_, Vec<Entry>> {
+        Box::pin(async move {
+            let me = SystemCleanup {
+                root: self.root.clone(),
+                journalctl: self.journalctl.clone(),
+                flatpak: self.flatpak.clone(),
+            };
+            blocking::unblock(move || me.scan_now()).await
+        })
+    }
+
+    fn clean(&self, items: Vec<Item>) -> BoxFuture<'_, Outcome> {
+        Box::pin(async move {
+            let me = SystemCleanup {
+                root: self.root.clone(),
+                journalctl: self.journalctl.clone(),
+                flatpak: self.flatpak.clone(),
+            };
+            blocking::unblock(move || me.clean_now(&items)).await
+        })
     }
 }
 
@@ -362,5 +658,148 @@ mod tests {
     fn missing_bootc_binary() {
         let s = run_bootc_status(std::path::Path::new("/nonexistent/bootc"), Duration::from_secs(1));
         assert!(!s.available);
+    }
+
+    fn script(dir: &std::path::Path, name: &str, body: &str) -> PathBuf {
+        let path = dir.join(name);
+        std::fs::write(&path, format!("#!/bin/sh\n{body}\n")).unwrap();
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+        path
+    }
+
+    fn aged(path: &std::path::Path, bytes: usize, days: u64) {
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, vec![b'x'; bytes]).unwrap();
+        let t = SystemTime::now() - Duration::from_secs(days * 86_400);
+        std::fs::File::options()
+            .write(true)
+            .open(path)
+            .unwrap()
+            .set_modified(t)
+            .unwrap();
+    }
+
+    const UNUSED: &str = "\n\n 1.\t   \torg.freedesktop.Platform.openh264\t2.5.1\tr\n 2.\t   \torg.kde.Platform\t6.7\tr\n\nProceed with these changes to the system installation? [Y/n]: n\n";
+
+    #[test]
+    fn parses_flatpak_output() {
+        assert_eq!(
+            parse_unused_runtimes(UNUSED),
+            [
+                ("org.freedesktop.Platform.openh264".to_string(), "2.5.1".to_string()),
+                ("org.kde.Platform".to_string(), "6.7".to_string())
+            ]
+        );
+        assert!(parse_unused_runtimes("Nothing unused to uninstall\n").is_empty());
+        assert!(parse_unused_runtimes(
+            "These runtimes in installation 'system' are pinned and won't be removed; see flatpak-pin(1):\n  runtime/org.x/x86_64/1\n"
+        )
+        .is_empty());
+        assert_eq!(parse_flatpak_size("789.5 kB"), Some(789_500));
+        assert_eq!(parse_flatpak_size("1.2\u{a0}GB"), Some(1_200_000_000));
+        assert_eq!(parse_flatpak_size("512 bytes"), Some(512));
+        assert_eq!(parse_flatpak_size("lots"), None);
+        assert_eq!(
+            parse_runtime_sizes("org.kde.Platform\t6.7\t1.0 GB\nbroken line\n"),
+            [(("org.kde.Platform".to_string(), "6.7".to_string()), 1_000_000_000)]
+        );
+    }
+
+    #[test]
+    fn scans_and_cleans_system_items() {
+        let d = tempfile::tempdir().unwrap();
+        let root = d.path().join("root");
+        let j = root.join("var/log/journal/0123456789abcdef");
+        aged(&j.join("system@0001-0002.journal"), 40_000, 30);
+        aged(&j.join("user-1000@0003-0004.journal~"), 8_000, 20);
+        aged(&j.join("system@0005-0006.journal"), 8_000, 3);
+        aged(&j.join("system.journal"), 50_000, 60);
+        aged(&root.join("var/lib/systemd/coredump/core.app.1000.zst"), 12_000, 1);
+        let calls = d.path().join("calls.log");
+        let journalctl = script(
+            d.path(),
+            "journalctl",
+            &format!(
+                "echo \"journalctl $*\" >> '{c}'\nrm -f '{j}'/system@0001-0002.journal '{j}'/user-1000@0003-0004.journal~",
+                c = calls.display(),
+                j = j.display()
+            ),
+        );
+        let state = d.path().join("installed");
+        std::fs::write(&state, "yes").unwrap();
+        let flatpak = script(
+            d.path(),
+            "flatpak",
+            &format!(
+                "echo \"flatpak $* LC_ALL=$LC_ALL\" >> '{c}'\ncase \"$*\" in\n                 \"uninstall --system --unused\") if [ -s '{s}' ]; then printf '{u}'; read a; echo \"answer=$a\" >> '{c}'; else echo 'Nothing unused to uninstall'; fi; exit 1;;\n                 \"list --system --runtime --columns=application,branch,size\") printf 'org.freedesktop.Platform.openh264\\t2.5.1\\t789.5 kB\\norg.kde.Platform\\t6.7\\t1.0 GB\\n';;\n                 *--noninteractive*) : > '{s}';;\n                 esac",
+                c = calls.display(),
+                s = state.display(),
+                u = UNUSED.replace('\t', "\\t").replace('\n', "\\n"),
+            ),
+        );
+        let c = SystemCleanup {
+            root: root.clone(),
+            journalctl,
+            flatpak,
+        };
+        let scan = c.scan_now();
+        let logs = &scan[0];
+        assert_eq!((logs.item, logs.count), (Item::SystemLogs, 2), "{logs:?}");
+        assert!(logs.bytes >= 48_000, "{logs:?}");
+        assert_eq!((scan[1].item, scan[1].count), (Item::CrashReports, 1));
+        let rt = &scan[2];
+        assert_eq!(
+            (rt.item, rt.count, rt.bytes),
+            (Item::UnusedRuntimes, 2, 1_000_789_500),
+            "{rt:?}"
+        );
+        assert_eq!(
+            rt.names,
+            ["org.freedesktop.Platform.openh264 2.5.1", "org.kde.Platform 6.7"]
+        );
+        let log = std::fs::read_to_string(&calls).unwrap();
+        assert!(log.contains("answer=n"), "Flatpak is told no when only asked: {log}");
+        assert!(!log.contains("--noninteractive"), "scanning removes nothing: {log}");
+
+        let out = c.clean_now(&Item::ALL);
+        assert!(out.failed.is_empty(), "{out:?}");
+        let freed: Vec<Item> = out.freed.iter().map(|(i, _)| *i).collect();
+        assert_eq!(freed, Item::SYSTEM, "user items are never cleaned by the daemon");
+        assert!(out.freed[0].1 >= 48_000);
+        assert_eq!(out.freed[2].1, 1_000_789_500);
+        assert!(j.join("system.journal").exists(), "the active journal stays");
+        assert!(j.join("system@0005-0006.journal").exists(), "recent logs stay");
+        assert!(!root.join("var/lib/systemd/coredump/core.app.1000.zst").exists());
+        let log = std::fs::read_to_string(&calls).unwrap();
+        assert!(log.contains("journalctl --vacuum-time=14d"), "{log}");
+        assert!(
+            log.contains("flatpak uninstall --system --unused --noninteractive -y LC_ALL=C"),
+            "{log}"
+        );
+        // Nothing left: nothing runs.
+        std::fs::write(&calls, "").unwrap();
+        let again = c.clean_now(&Item::SYSTEM);
+        assert!(again.freed.iter().all(|(_, b)| *b == 0), "{again:?}");
+        let log = std::fs::read_to_string(&calls).unwrap();
+        assert!(!log.contains("journalctl"), "{log}");
+        assert!(!log.contains("-y"), "{log}");
+    }
+
+    #[test]
+    fn failing_tools_are_reported() {
+        let d = tempfile::tempdir().unwrap();
+        let root = d.path().join("root");
+        aged(&root.join("var/log/journal/m/system@1.journal"), 1000, 30);
+        let c = SystemCleanup {
+            root,
+            journalctl: script(d.path(), "journalctl", "echo 'Permission denied' >&2; exit 1"),
+            flatpak: d.path().join("no-flatpak"),
+        };
+        let scan = c.scan_now();
+        assert_eq!(scan[2].count, 0, "no Flatpak: nothing to clean");
+        let out = c.clean_now(&[Item::SystemLogs, Item::UnusedRuntimes]);
+        assert_eq!(out.failed.len(), 1, "{out:?}");
+        assert!(out.failed[0].1.contains("Permission denied"));
     }
 }

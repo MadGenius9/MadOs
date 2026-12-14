@@ -12,6 +12,7 @@ mod night_light;
 mod notifications;
 mod pages;
 mod sound;
+mod storage;
 mod widgets;
 
 use gtk::prelude::*;
@@ -102,7 +103,7 @@ fn build(app: &gtk::Application) -> gtk::Stack {
     add("sound", "Sound", sound::page());
     add("notifications", "Notifications", notifications::page());
     add("power", "Power", pages::power());
-    add("storage", "Storage", pages::storage());
+    add("storage", "Storage", storage::page());
     add("users", "Users", pages::users());
     add("apps", "Applications", pages::applications());
     add("updates", "Updates", pages::updates());

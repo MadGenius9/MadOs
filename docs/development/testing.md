@@ -81,6 +81,17 @@ copy-on-write overlay) and checks:
      `enabled` to follow (`night_light=ok`, or `ok-nocolour` when KWin says
      the virtual display can't change colours). The user's files are
      restored afterwards.
+   - **cleanup** — same marker: "Free up space" on the real system.
+     `org.mados.System1.GetCleanupStatus` must size old system logs, crash
+     reports and unused Flatpak runtimes inside mados-daemon's sandbox (it asks
+     Flatpak what is unused and answers "n" at its question), reported as
+     `cleanup_found=system_logs:N,crash_reports:N,unused_runtimes:N` for humans.
+     Then, if the user's trash is empty, the session check puts a 64 KiB test
+     file in it, asks the assistant "Empty the trash", confirms, and checks the
+     file is gone (`cleanup=ok`). A trash holding anything else is never
+     touched (`cleanup=ok-trash-skipped`, still a pass). Cleaning the system
+     items needs an administrator password (polkit), which an unattended test
+     cannot give, so they are covered by unit and D-Bus tests instead.
    - **askbar** — the Ask bar's shortcut, end to end (ADR-008). `MADOS_APPS`
      carries `ask_shortcut=meta+space` when kglobalaccel reports Meta+Space
      for `org.mados.Ask.desktop`. The smoke test then presses Meta+Space on
@@ -106,7 +117,7 @@ harness):
 MADOS_BOOT_OK version=0.1.0-dev build=<id> kernel=<release> selinux=enforcing labels=ok state=running failed=none greenboot=green grub=ok
 MADOS_SESSION_OK type=wayland class=user desktop=KDE user=mados
 MADOS_SESSION_NONE reason=timeout
-MADOS_APPS terminal=ok files=ok browser=ok settings=ok audio=ok daemon=ok bootc=ok assistant=ok first_run=running kde_welcome=absent defaults=ok sound=ok ask_shortcut=meta+space checkup=ok checkup_findings=none dnd=ok night_light=ok
+MADOS_APPS terminal=ok files=ok browser=ok settings=ok audio=ok daemon=ok bootc=ok assistant=ok first_run=running kde_welcome=absent defaults=ok sound=ok ask_shortcut=meta+space checkup=ok checkup_findings=none dnd=ok night_light=ok cleanup=ok cleanup_found=system_logs:0,crash_reports:0,unused_runtimes:0
 MADOS_APPS_NONE reason=timeout
 MADOS_ASK opened=ok seconds=0.6
 MADOS_ASK_NONE reason=timeout

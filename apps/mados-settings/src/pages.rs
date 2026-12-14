@@ -156,57 +156,6 @@ fn fill_about(g: &mut InfoGrid, i: &SystemInfo) {
     g.row("Desktop session", &session);
 }
 
-// ---------------------------------------------------------------- Storage
-
-pub fn storage() -> gtk::Widget {
-    let (root, content) = widgets::page("Storage", Some("Space on the system and data filesystems."));
-    let list = gtk::Box::new(gtk::Orientation::Vertical, 12);
-    content.append(&list);
-    let l = list.clone();
-    bg::run(
-        || sysinfo::collect(&SessionEnv::default()).storage,
-        move |entries| {
-            if entries.is_empty() {
-                l.append(&gtk::Label::new(Some("Storage information is unavailable.")));
-            }
-            for s in entries {
-                let used = s.total_bytes.saturating_sub(s.available_bytes);
-                let card = gtk::Box::builder()
-                    .orientation(gtk::Orientation::Vertical)
-                    .spacing(6)
-                    .css_classes(["card"])
-                    .build();
-                card.append(
-                    &gtk::Label::builder()
-                        .label(&s.mount_point)
-                        .xalign(0.0)
-                        .css_classes(["heading"])
-                        .build(),
-                );
-                let bar = gtk::LevelBar::builder().min_value(0.0).max_value(1.0).build();
-                if s.total_bytes > 0 {
-                    bar.set_value(used as f64 / s.total_bytes as f64);
-                }
-                card.append(&bar);
-                card.append(
-                    &gtk::Label::builder()
-                        .label(format!(
-                            "{} used · {} free · {} total",
-                            format_bytes(used),
-                            format_bytes(s.available_bytes),
-                            format_bytes(s.total_bytes)
-                        ))
-                        .xalign(0.0)
-                        .css_classes(["dim-label"])
-                        .build(),
-                );
-                l.append(&card);
-            }
-        },
-    );
-    root.upcast()
-}
-
 // ---------------------------------------------------------------- Power
 
 type LoadFn = Rc<dyn Fn()>;

@@ -3,7 +3,8 @@
 //! Exposes `org.mados.System1` on the system bus. Design rules:
 //!
 //! * No shell. External programs are run by absolute path with fixed
-//!   arguments (`bootc status|upgrade [--check]|rollback`).
+//!   arguments (`bootc status|upgrade [--check]|rollback`, `journalctl
+//!   --vacuum-time=14d`, `flatpak uninstall --system --unused`).
 //! * Every privileged method authorizes the **calling** D-Bus peer with
 //!   polkit before acting; the daemon's own root identity is never used as
 //!   the authorization subject.
@@ -12,6 +13,7 @@
 
 pub mod backends;
 
+use mados_api::cleanup::{self, Entry, Item, Outcome, Report};
 use mados_api::UpdateStatus;
 use mados_core::names;
 use mados_core::sysinfo::{Probe, SessionEnv};
@@ -28,7 +30,8 @@ pub type BoxFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
 
 /// Increment when methods are added to org.mados.System1.
 /// 2: CheckForUpdate, StartUpdate, StartRollback, UpdateJobFinished, Busy.
-pub const API_LEVEL: u32 = 2;
+/// 3: GetCleanupStatus, FreeUpSpace.
+pub const API_LEVEL: u32 = 3;
 
 /// Decides whether a D-Bus peer may perform a polkit action.
 pub trait Authorizer: Send + Sync {
@@ -53,6 +56,15 @@ pub trait UpdateBackend: Send + Sync {
     fn stage(&self) -> BoxFuture<'_, Result<String, String>>;
     /// Make the rollback deployment the default for the next boot.
     fn rollback(&self) -> BoxFuture<'_, Result<String, String>>;
+}
+
+/// The system part of "Free up space" ([`mados_api::cleanup`]): old logs,
+/// crash reports, unused Flatpak runtimes. Never the rollback deployment.
+pub trait CleanupBackend: Send + Sync {
+    /// One entry per [`Item::SYSTEM`] item.
+    fn scan(&self) -> BoxFuture<'_, Vec<Entry>>;
+    /// Cleans `items` (system items only); reports what each freed.
+    fn clean(&self, items: Vec<Item>) -> BoxFuture<'_, Outcome>;
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -89,8 +101,10 @@ pub enum SystemError {
     NotAuthorized(String),
     /// The operation was attempted and failed.
     Failed(String),
-    /// Another update or rollback job is running.
+    /// Another update or rollback job (or cleanup) is running.
     Busy(String),
+    /// The arguments are not acceptable (e.g. an unknown cleanup item).
+    InvalidArgs(String),
 }
 
 pub struct SystemService {
@@ -99,8 +113,11 @@ pub struct SystemService {
     authorizer: Arc<dyn Authorizer>,
     power: Arc<dyn PowerBackend>,
     updates: Arc<dyn UpdateBackend>,
+    cleanup: Arc<dyn CleanupBackend>,
     /// One update/rollback job at a time.
     busy: Arc<AtomicBool>,
+    /// One cleanup at a time.
+    cleaning: Arc<AtomicBool>,
 }
 
 impl SystemService {
@@ -111,8 +128,16 @@ impl SystemService {
             authorizer,
             power,
             updates,
+            cleanup: Arc::new(backends::SystemCleanup::default()),
             busy: Arc::new(AtomicBool::new(false)),
+            cleaning: Arc::new(AtomicBool::new(false)),
         }
+    }
+
+    /// Replaces the cleanup backend (tests and development services).
+    pub fn with_cleanup(mut self, cleanup: Arc<dyn CleanupBackend>) -> Self {
+        self.cleanup = cleanup;
+        self
     }
 
     async fn authorize(&self, hdr: &Header<'_>, action: &str) -> Result<String, SystemError> {
@@ -184,6 +209,49 @@ impl SystemService {
     }
 }
 
+/// What a cleanup never touches, in plain English.
+pub fn kept_notes(status: &UpdateStatus) -> Vec<String> {
+    let mut kept = Vec::new();
+    if let Some(r) = &status.rollback {
+        let what = match (&r.version, r.timestamp.as_deref().and_then(|t| t.get(..10))) {
+            (Some(v), Some(d)) => format!(" ({v}, {d})"),
+            (Some(v), None) => format!(" ({v})"),
+            _ => String::new(),
+        };
+        kept.push(format!(
+            "The previous system version{what} is kept so you can undo an update."
+        ));
+    }
+    if status.staged.is_some() {
+        kept.push("The update waiting for a restart is kept.".into());
+    }
+    kept
+}
+
+/// Parses FreeUpSpace's arguments: known system items only.
+pub fn parse_items(names: &[String]) -> Result<Vec<Item>, String> {
+    if names.is_empty() {
+        return Err("no items to clean".into());
+    }
+    let mut items = Vec::new();
+    for n in names {
+        match Item::from_id(n) {
+            Some(i) if i.is_system() => {
+                if !items.contains(&i) {
+                    items.push(i)
+                }
+            }
+            Some(_) => {
+                return Err(format!(
+                    "{n} is cleaned by the user's own session, not the system service"
+                ))
+            }
+            None => return Err(format!("unknown cleanup item {n:?}")),
+        }
+    }
+    Ok(items)
+}
+
 async fn emit_busy_changed(conn: &zbus::Connection, emitter: &SignalEmitter<'_>) {
     if let Ok(iface) = conn
         .object_server()
@@ -230,6 +298,42 @@ impl SystemService {
         #[zbus(connection)] conn: &zbus::Connection,
     ) -> Result<(), SystemError> {
         self.start_job(&hdr, conn, UpdateJob::Rollback).await
+    }
+
+    async fn get_cleanup_status(&self) -> fdo::Result<String> {
+        let entries = self.cleanup.scan().await;
+        let report = Report {
+            schema: cleanup::CLEANUP_SCHEMA,
+            entries,
+            kept: kept_notes(&self.updates.status().await),
+        };
+        serde_json::to_string(&report).map_err(|e| fdo::Error::Failed(e.to_string()))
+    }
+
+    async fn free_up_space(&self, #[zbus(header)] hdr: Header<'_>, items: Vec<String>) -> Result<String, SystemError> {
+        let items = parse_items(&items).map_err(SystemError::InvalidArgs)?;
+        let sender = self.authorize(&hdr, names::ACTION_CLEANUP).await?;
+        if self
+            .cleaning
+            .compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
+            .is_err()
+        {
+            return Err(SystemError::Busy("a cleanup is already running".into()));
+        }
+        let ids: Vec<&str> = items.iter().map(|i| i.id()).collect();
+        log_info!("cleanup of {} requested by {sender}", ids.join(", "));
+        let outcome = self.cleanup.clean(items).await;
+        self.cleaning.store(false, Ordering::SeqCst);
+        log_notice!(
+            "cleanup freed {} bytes{}",
+            outcome.total(),
+            if outcome.failed.is_empty() {
+                String::new()
+            } else {
+                format!("; failed: {:?}", outcome.failed)
+            }
+        );
+        serde_json::to_string(&outcome).map_err(|e| SystemError::Failed(e.to_string()))
     }
 
     #[zbus(signal)]

@@ -64,6 +64,11 @@ pub fn capability(intent: &Intent) -> Capability {
         Intent::CheckUpdates => ("updates.check", ReadOnly, true),
         // Admin authentication again in mados-daemon (polkit updates.apply).
         Intent::InstallUpdate => ("updates.install", Privileged, true),
+        // Sizes only; the cleanup it offers is FreeUpSpace below.
+        Intent::CleanupStatus => ("storage.cleanup.status", ReadOnly, true),
+        // Deletes files: always confirmed with the amounts; system items are
+        // authorized again by mados-daemon (polkit org.mados.system.cleanup).
+        Intent::FreeUpSpace { .. } => ("storage.cleanup", Privileged, true),
         // Confirmation, then systemd's own polkit check (administrator for
         // system services); only currently failed units.
         Intent::RestartService { .. } => ("system.service.restart", Privileged, true),
@@ -105,6 +110,13 @@ mod tests {
         assert_eq!(decide(&Intent::InstallUpdate), Decision::Confirm);
         assert_eq!(decide(&Intent::NetworkStatus), Decision::Execute);
         assert_eq!(decide(&Intent::HealthCheck), Decision::Execute);
+        assert_eq!(decide(&Intent::CleanupStatus), Decision::Execute);
+        assert_eq!(
+            decide(&Intent::FreeUpSpace {
+                items: vec![crate::intent::CleanupItem::Trash]
+            }),
+            Decision::Confirm
+        );
         assert_eq!(decide(&Intent::DoNotDisturbStatus), Decision::Execute);
         assert_eq!(decide(&Intent::NightLightStatus), Decision::Execute);
         assert_eq!(
@@ -171,6 +183,10 @@ mod tests {
             },
             Intent::CheckUpdates,
             Intent::InstallUpdate,
+            Intent::CleanupStatus,
+            Intent::FreeUpSpace {
+                items: mados_api::cleanup::Item::ALL.to_vec(),
+            },
             Intent::ConnectDevice { name: "x".into() },
             Intent::DisconnectDevice { name: "x".into() },
             Intent::OpenSettings {

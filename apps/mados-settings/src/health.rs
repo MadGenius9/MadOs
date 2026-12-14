@@ -5,7 +5,8 @@
 //! ask first, then go to the owning service: NetworkManager (Wi-Fi),
 //! org.mados.System1 (restart), systemd (start a failed service again, with
 //! systemd's own polkit check for system services). Opening a page needs no
-//! question; it only switches the page.
+//! question; it only switches the page. "Free up space" opens Storage, which
+//! shows what can be cleaned and asks with the amounts.
 
 use crate::{bg, widgets};
 use gtk::glib;
@@ -28,7 +29,7 @@ fn run_check() -> HealthReport {
 /// Carries out a fix that changes something (after the user confirmed).
 fn apply(fix: &Fix) -> Result<String, String> {
     match fix {
-        Fix::OpenSettings { .. } => Ok(String::new()),
+        Fix::OpenSettings { .. } | Fix::FreeUpSpace => Ok(String::new()),
         Fix::TurnWifiOn => {
             let conn = bg::system_bus().map_err(|e| bg::describe(&e))?;
             zbus::block_on(mados_api::network::set_wifi_enabled(conn.inner(), true)).map_err(|e| bg::describe(&e))?;
@@ -183,7 +184,12 @@ impl Page {
     }
 
     fn fix(self: &Rc<Self>, button: &gtk::Button, fix: &Fix) {
-        if let Fix::OpenSettings { page } = fix {
+        let page = match fix {
+            Fix::OpenSettings { page } => Some(page.as_str()),
+            Fix::FreeUpSpace => Some("storage"),
+            _ => None,
+        };
+        if let Some(page) = page {
             if let Some(stack) = button.ancestor(gtk::Stack::static_type()).and_downcast::<gtk::Stack>() {
                 if stack.child_by_name(page).is_some() {
                     stack.set_visible_child_name(page);

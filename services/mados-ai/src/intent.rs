@@ -6,6 +6,7 @@
 //! "run this command" intent that executes — [`Intent::RunCommand`] exists
 //! only so such requests can be recognised and refused explicitly.
 
+pub use mados_api::cleanup::Item as CleanupItem;
 pub use mados_api::night_light::NightLightMode;
 use serde::{Deserialize, Serialize};
 
@@ -50,6 +51,15 @@ pub enum Intent {
     },
     CheckUpdates,
     InstallUpdate,
+    /// "How much space can I free?": what a cleanup would delete, with the
+    /// cleanup offered.
+    CleanupStatus,
+    /// Free up space by cleaning these items (trash, caches, old logs,
+    /// unused runtimes). Asks first, with the amounts; system items are
+    /// authorized again by mados-daemon (polkit, administrator).
+    FreeUpSpace {
+        items: Vec<CleanupItem>,
+    },
     /// Start a failed service again (a health check fix). Only units that
     /// are failed when it runs are restarted; `user` = the user's own
     /// service manager.
@@ -208,6 +218,7 @@ impl Intent {
             | Intent::OpenApp { name }
             | Intent::InstallApp { name } => check(name, "name"),
             Intent::FindFile { query } => check(query, "query"),
+            Intent::FreeUpSpace { items } if items.is_empty() => Err("nothing to clean".into()),
             Intent::RestartService { unit, .. } => {
                 if unit.ends_with(".service") && mados_api::health::valid_unit_name(unit) {
                     Ok(())

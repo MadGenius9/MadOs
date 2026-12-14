@@ -17,6 +17,7 @@ use zbus::proxy;
 
 pub mod accounts;
 pub mod bluetooth;
+pub mod cleanup;
 pub mod display;
 pub mod dnd;
 pub mod health;
@@ -63,6 +64,15 @@ pub trait System {
     /// True while an update or rollback job runs.
     #[zbus(property)]
     fn busy(&self) -> zbus::Result<bool>;
+
+    /// What the system items of "Free up space" would free: JSON
+    /// [`cleanup::Report`] (old system logs, crash reports, unused Flatpak
+    /// runtimes; `kept` names the previous system version). Read-only.
+    fn get_cleanup_status(&self) -> zbus::Result<String>;
+
+    /// Cleans the named system items ([`cleanup::Item`] wire names) and
+    /// returns JSON [`cleanup::Outcome`]. polkit `org.mados.system.cleanup`.
+    fn free_up_space(&self, items: &[&str]) -> zbus::Result<String>;
 
     /// Power off via logind. Requires polkit `org.mados.system.power`.
     fn power_off(&self) -> zbus::Result<()>;

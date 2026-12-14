@@ -39,4 +39,18 @@
       <allow_active>auth_admin_keep</allow_active>
     </defaults>
   </action>
+
+  <!-- "Free up space": deleting old system logs and crash reports and
+       removing unused Flatpak runtimes. Logs belong to every user of the
+       computer, so an administrator decides. The user's own trash and caches
+       need no authorization (cleaned in the user's session). -->
+  <action id="org.mados.system.cleanup">
+    <description>Delete old system logs, crash reports and unused app runtimes</description>
+    <message>Authentication is required to free up space used by system files</message>
+    <defaults>
+      <allow_any>auth_admin</allow_any>
+      <allow_inactive>auth_admin</allow_inactive>
+      <allow_active>auth_admin_keep</allow_active>
+    </defaults>
+  </action>
 </policyconfig>

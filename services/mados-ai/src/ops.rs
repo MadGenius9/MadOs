@@ -14,9 +14,14 @@
 //!   Do Not Disturb → the user's Plasma notification setting
 //!                (`mados_api::dnd`), applied live through KConfig's signal
 //!   Night Light → the user's KWin setting (`mados_api::night_light`)
+//!   Free up space → `mados_api::cleanup`: the user's trash and caches here,
+//!                as the user; old system logs, crash reports and unused
+//!                runtimes through org.mados.System1.FreeUpSpace (polkit
+//!                org.mados.system.cleanup, administrator)
 
 use crate::intent::{NightLightMode, SettingsPage};
 use mados_api::bluetooth::{self, DeviceMatch};
+use mados_api::cleanup::{self, Item};
 use mados_api::health::{self, HealthReport};
 use mados_api::night_light;
 use mados_api::{dnd, kconfig};
@@ -60,6 +65,9 @@ pub trait SystemOps: Send + Sync {
     fn set_dnd(&self, enabled: bool, minutes: u32) -> BoxFuture<'_, OpResult>;
     fn night_light_status(&self) -> BoxFuture<'_, OpResult>;
     fn set_night_light(&self, mode: NightLightMode) -> BoxFuture<'_, OpResult>;
+    /// What a cleanup would free (read-only).
+    fn cleanup_report(&self) -> BoxFuture<'_, Result<cleanup::Report, String>>;
+    fn free_up_space(&self, items: Vec<Item>) -> BoxFuture<'_, OpResult>;
 }
 
 /// Live implementation against the running system.
@@ -401,6 +409,35 @@ impl SystemOps for LiveOps {
         })
     }
 
+    fn cleanup_report(&self) -> BoxFuture<'_, Result<cleanup::Report, String>> {
+        Box::pin(async move {
+            let dirs = Self::user_dirs()?;
+            let user = blocking::unblock(move || cleanup::scan_user(&dirs, std::time::SystemTime::now())).await;
+            let system = match &self.system_bus {
+                Some(bus) => cleanup::system_report(bus).await,
+                None => Err("the system bus is not available".into()),
+            };
+            Ok(cleanup::combine(user, system))
+        })
+    }
+
+    fn free_up_space(&self, items: Vec<Item>) -> BoxFuture<'_, OpResult> {
+        Box::pin(async move {
+            let dirs = Self::user_dirs()?;
+            let now = std::time::SystemTime::now();
+            // The user's own files first, on a worker thread; then the system's.
+            let user_items = items.clone();
+            let mut out = blocking::unblock(move || cleanup::clean_user(&dirs, &user_items, now)).await;
+            out.merge(cleanup::clean_system(self.system_bus.as_ref(), &items).await);
+            let msg = out.message();
+            if out.freed.is_empty() && !out.failed.is_empty() {
+                Err(msg)
+            } else {
+                Ok(msg)
+            }
+        })
+    }
+
     fn install_update(&self) -> BoxFuture<'_, OpResult> {
         Box::pin(async move {
             use futures_util::StreamExt;
@@ -426,6 +463,10 @@ impl SystemOps for LiveOps {
 }
 
 impl LiveOps {
+    fn user_dirs() -> Result<cleanup::UserDirs, String> {
+        cleanup::UserDirs::from_env().ok_or_else(|| "Can't find your home folder (HOME is not set).".to_string())
+    }
+
     fn dnd(&self) -> BoxFuture<'_, OpResult> {
         Box::pin(async move {
             let rc = Self::user_config(dnd::CONFIG_FILE)?;

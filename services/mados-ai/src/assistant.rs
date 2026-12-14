@@ -1,6 +1,6 @@
 //! The assistant pipeline: text → provider → intent → policy → (confirm) → ops.
 
-use crate::intent::{Intent, NightLightMode, SettingsPage};
+use crate::intent::{CleanupItem, Intent, NightLightMode, SettingsPage};
 use crate::ops::{Power, SystemOps};
 use crate::policy::{self, Decision};
 use crate::provider::Provider;
@@ -14,6 +14,14 @@ use std::time::{Duration, Instant};
 
 /// Pending confirmations expire after this long.
 pub const CONFIRM_TTL: Duration = Duration::from_secs(120);
+
+/// A cleanup ready to be confirmed.
+struct CleanupOffer {
+    question: String,
+    bytes: u64,
+    /// FreeUpSpace narrowed to the items that hold something.
+    intent: Intent,
+}
 
 struct Pending {
     intent: Intent,
@@ -56,6 +64,9 @@ pub fn fix_intent(fix: &Fix) -> Option<Intent> {
         },
         Fix::TurnWifiOn => Intent::SetWifi { enabled: true },
         Fix::Restart => Intent::Reboot,
+        Fix::FreeUpSpace => Intent::FreeUpSpace {
+            items: CleanupItem::ALL.to_vec(),
+        },
         Fix::RestartService { unit, user } => Intent::RestartService {
             unit: unit.clone(),
             user: *user,
@@ -99,6 +110,14 @@ pub fn confirmation_prompt(intent: &Intent) -> String {
         }
         .question()
         .unwrap_or_default(),
+        // Normally replaced by the question with the amounts (offer_cleanup).
+        Intent::FreeUpSpace { items } => {
+            let actions: Vec<String> = items.iter().map(|i| i.action().to_string()).collect();
+            format!(
+                "Free up space? This will {}. Your documents and apps are not touched.",
+                mados_api::cleanup::join_and(&actions)
+            )
+        }
         Intent::InstallUpdate => {
             "Download and install the system update? It takes effect after a restart; the current version is kept for rollback.".into()
         }
@@ -224,6 +243,10 @@ impl<O: SystemOps> Assistant<O> {
                 unsupported_message(&intent),
             ),
             Decision::Execute if intent == Intent::HealthCheck => self.health(owner).await,
+            Decision::Execute if intent == Intent::CleanupStatus => self.cleanup_status(owner).await,
+            Decision::Confirm if matches!(intent, Intent::FreeUpSpace { .. }) => {
+                self.offer_cleanup(owner, &intent).await
+            }
             Decision::Execute => self.execute(&intent).await,
             Decision::Confirm => {
                 let prompt = confirmation_prompt(&intent);
@@ -260,19 +283,28 @@ impl<O: SystemOps> Assistant<O> {
         let mut r = reply(ReplyStatus::Done, Some(cap.id), None, report.summary());
         let mut offered: Vec<Intent> = Vec::new();
         for fix in report.findings.iter().filter_map(|f| f.fix.as_ref()) {
-            let Some(intent) = fix_intent(fix) else { continue };
+            let Some(mut intent) = fix_intent(fix) else { continue };
             // One button per distinct action; only what policy allows.
-            let question = match policy::decide(&intent) {
+            let mut question = match policy::decide(&intent) {
                 _ if offered.contains(&intent) || intent.validate().is_err() => continue,
                 Decision::Execute => None,
                 Decision::Confirm => Some(confirmation_prompt(&intent)),
                 Decision::Unsupported | Decision::Deny => continue,
             };
             offered.push(intent.clone());
-            let label = match &intent {
+            let mut label = match &intent {
                 Intent::RestartService { unit, .. } => format!("Start {} again", unit.trim_end_matches(".service")),
                 _ => fix.label(),
             };
+            // Low disk space: offer exactly what can be freed, with the amounts.
+            if let Intent::FreeUpSpace { items } = &intent {
+                let Ok(Some(offer)) = self.cleanup_offer(items).await else {
+                    continue;
+                };
+                label = format!("Free up {}", mados_core::sysinfo::format_bytes(offer.bytes));
+                question = Some(offer.question);
+                intent = offer.intent;
+            }
             r.actions.push(ReplyAction {
                 label,
                 request_id: self.hold(owner, intent),
@@ -280,6 +312,60 @@ impl<O: SystemOps> Assistant<O> {
             });
         }
         r
+    }
+
+    /// What cleaning `items` would free now: None when they hold nothing.
+    async fn cleanup_offer(&self, items: &[CleanupItem]) -> Result<Option<CleanupOffer>, String> {
+        let report = self.ops.cleanup_report().await?;
+        let chosen: Vec<CleanupItem> = report.cleanable().into_iter().filter(|i| items.contains(i)).collect();
+        Ok(report.question(&chosen).map(|question| CleanupOffer {
+            question,
+            bytes: report.total(&chosen),
+            intent: Intent::FreeUpSpace { items: chosen },
+        }))
+    }
+
+    /// "How much space can I free?": the sizes, with the cleanup offered.
+    async fn cleanup_status(&self, owner: &str) -> AssistantReply {
+        let cap = policy::capability(&Intent::CleanupStatus);
+        let report = match self.ops.cleanup_report().await {
+            Ok(r) => r,
+            Err(e) => return reply(ReplyStatus::Error, Some(cap.id), None, e),
+        };
+        let mut r = reply(ReplyStatus::Done, Some(cap.id), None, report.summary());
+        let items = report.cleanable();
+        if let Some(question) = report.question(&items) {
+            r.actions.push(ReplyAction {
+                label: format!("Free up {}", mados_core::sysinfo::format_bytes(report.total(&items))),
+                request_id: self.hold(owner, Intent::FreeUpSpace { items }),
+                question: Some(question),
+            });
+        }
+        r
+    }
+
+    /// "Free up space": looks first, then asks with the amounts. Only the
+    /// items that hold something are kept in the pending request.
+    async fn offer_cleanup(&self, owner: &str, intent: &Intent) -> AssistantReply {
+        let cap = policy::capability(intent);
+        let Intent::FreeUpSpace { items } = intent else {
+            return reply(ReplyStatus::Error, Some(cap.id), None, "not a cleanup");
+        };
+        match self.cleanup_offer(items).await {
+            Err(e) => reply(ReplyStatus::Error, Some(cap.id), None, e),
+            Ok(None) => {
+                let msg = if items.as_slice() == [CleanupItem::Trash] {
+                    "The trash is already empty."
+                } else {
+                    "There's nothing to clean up right now: no trash, old caches, old logs or unused runtimes."
+                };
+                reply(ReplyStatus::Done, Some(cap.id), None, msg)
+            }
+            Ok(Some(offer)) => {
+                let id = self.hold(owner, offer.intent);
+                reply(ReplyStatus::NeedsConfirmation, Some(cap.id), Some(id), offer.question)
+            }
+        }
     }
 
     /// Confirms a pending request. Only the caller that created it may confirm.
@@ -345,6 +431,7 @@ impl<O: SystemOps> Assistant<O> {
             Intent::SetDoNotDisturb { enabled, minutes } => self.ops.set_dnd(*enabled, *minutes).await,
             Intent::NightLightStatus => self.ops.night_light_status().await,
             Intent::SetNightLight { mode } => self.ops.set_night_light(*mode).await,
+            Intent::FreeUpSpace { items } => self.ops.free_up_space(items.clone()).await,
             // Policy never routes these here; fail closed if it ever does.
             _ => Err("not executable".into()),
         };
@@ -397,7 +484,8 @@ pub(crate) mod tests {
                 schema: 1,
                 findings: vec![
                     finding("offline", Some(Fix::TurnWifiOn)),
-                    finding("disk", Some(Fix::OpenSettings { page: "storage".into() })),
+                    finding("disk", Some(Fix::FreeUpSpace)),
+                    finding("storage-page", Some(Fix::OpenSettings { page: "storage".into() })),
                     finding(
                         "unit",
                         Some(Fix::RestartService {
@@ -474,6 +562,34 @@ pub(crate) mod tests {
         }
         fn set_night_light(&self, mode: NightLightMode) -> BoxFuture<'_, OpResult> {
             self.log(&format!("night-light {mode:?}"))
+        }
+        fn cleanup_report(&self) -> BoxFuture<'_, Result<mados_api::cleanup::Report, String>> {
+            use mados_api::cleanup::{Entry, Report};
+            self.0.lock().unwrap().push("cleanup-report".into());
+            let sized = |item, bytes, count| Entry {
+                bytes,
+                count,
+                ..Entry::new(item)
+            };
+            let empty = self.0.lock().unwrap().iter().any(|c| c.starts_with("free "));
+            let mb = if empty { 0 } else { 1 << 20 };
+            let report = Report {
+                schema: 1,
+                entries: vec![
+                    sized(CleanupItem::Trash, 3 * mb, if empty { 0 } else { 4 }),
+                    sized(CleanupItem::Thumbnails, 0, 0),
+                    sized(CleanupItem::OldCache, mb, if empty { 0 } else { 2 }),
+                    sized(CleanupItem::SystemLogs, 2 * mb, if empty { 0 } else { 1 }),
+                    sized(CleanupItem::CrashReports, 0, 0),
+                    Entry::failed(CleanupItem::UnusedRuntimes, "flatpak timed out"),
+                ],
+                kept: vec!["The previous system version is kept so you can undo an update.".into()],
+            };
+            Box::pin(async move { Ok(report) })
+        }
+        fn free_up_space(&self, items: Vec<CleanupItem>) -> BoxFuture<'_, OpResult> {
+            let ids: Vec<&str> = items.iter().map(|i| i.id()).collect();
+            self.log(&format!("free {}", ids.join(",")))
         }
     }
 
@@ -597,24 +713,43 @@ pub(crate) mod tests {
         let r = zbus::block_on(a.ask(":1.1", "What's wrong with my computer?"));
         assert_eq!(r.status, ReplyStatus::Done);
         assert_eq!(r.capability.as_deref(), Some("system.health"));
-        assert!(r.message.starts_with("Found 7 problems."), "{}", r.message);
-        assert_eq!(calls(&ops), vec!["health"], "nothing but the check ran");
+        assert!(r.message.starts_with("Found 8 problems."), "{}", r.message);
+        assert_eq!(
+            calls(&ops),
+            vec!["health", "cleanup-report"],
+            "nothing but the checks ran"
+        );
 
         // Invalid or unknown fixes and repeats are not offered.
         let labels: Vec<&str> = r.actions.iter().map(|a| a.label.as_str()).collect();
-        assert_eq!(labels, ["Turn Wi-Fi on", "Open Storage settings", "Start cups again"]);
-        let (wifi, storage, unit) = (&r.actions[0], &r.actions[1], &r.actions[2]);
+        assert_eq!(
+            labels,
+            [
+                "Turn Wi-Fi on",
+                "Free up 6.0 MiB",
+                "Open Storage settings",
+                "Start cups again"
+            ]
+        );
+        let (wifi, space, storage, unit) = (&r.actions[0], &r.actions[1], &r.actions[2], &r.actions[3]);
         assert_eq!(wifi.question.as_deref(), Some("Turn Wi-Fi on?"));
+        let q = space.question.as_deref().unwrap();
+        assert!(
+            q.starts_with("Free up 6.0 MiB? This will empty the trash (3.0 MiB)"),
+            "{q}"
+        );
         assert_eq!(storage.question, None, "opening a page changes nothing");
         assert!(unit.question.as_deref().unwrap().contains("administrator"));
 
         // Actions belong to the caller that asked, like any confirmation.
         let stolen = zbus::block_on(a.confirm(":1.99", &wifi.request_id));
         assert_eq!(stolen.status, ReplyStatus::Error);
-        assert_eq!(calls(&ops), vec!["health"]);
+        assert_eq!(calls(&ops).len(), 2);
 
         for (action, call) in [
             (wifi, "wifi"),
+            // Only what holds something; never the runtimes it couldn't check.
+            (space, "free trash,old_cache,system_logs"),
             (storage, "settings storage"),
             (unit, "restart cups.service user=false"),
         ] {
@@ -625,6 +760,60 @@ pub(crate) mod tests {
         // Single use.
         let again = zbus::block_on(a.confirm(":1.1", &wifi.request_id));
         assert_eq!(again.status, ReplyStatus::Error);
+    }
+
+    #[test]
+    fn cleanup_looks_first_then_asks_with_the_amounts() {
+        let (a, ops) = assistant();
+        let r = zbus::block_on(a.ask(":1.1", "How much space can I free?"));
+        assert_eq!(r.status, ReplyStatus::Done);
+        assert_eq!(r.capability.as_deref(), Some("storage.cleanup.status"));
+        assert!(r.message.starts_with("I can safely free 6.0 MiB:"), "{}", r.message);
+        assert!(
+            r.message.contains("I couldn't check: Unused app runtimes."),
+            "{}",
+            r.message
+        );
+        assert!(r.message.contains("undo an update"), "{}", r.message);
+        assert_eq!(r.actions.len(), 1);
+        assert_eq!(r.actions[0].label, "Free up 6.0 MiB");
+        assert!(r.actions[0]
+            .question
+            .as_deref()
+            .unwrap()
+            .contains("administrator password"));
+        assert_eq!(calls(&ops), ["cleanup-report"], "only looked");
+
+        let trash = zbus::block_on(a.ask(":1.1", "empty the trash"));
+        assert_eq!(trash.status, ReplyStatus::NeedsConfirmation);
+        assert_eq!(
+            trash.message,
+            "Free up 3.0 MiB? This will empty the trash (3.0 MiB). Files in the trash can't be brought back. \
+             Your documents and apps are not touched."
+        );
+        assert!(
+            !calls(&ops).iter().any(|c| c.starts_with("free")),
+            "nothing deleted before confirming"
+        );
+        let done = zbus::block_on(a.confirm(":1.1", &trash.request_id.unwrap()));
+        assert_eq!(done.status, ReplyStatus::Done);
+        assert_eq!(calls(&ops).last().unwrap(), "free trash");
+
+        // Afterwards there is nothing left (the fake empties after a cleanup).
+        let again = zbus::block_on(a.ask(":1.1", "empty the trash"));
+        assert_eq!(
+            (again.status, again.message.as_str()),
+            (ReplyStatus::Done, "The trash is already empty.")
+        );
+        let all = zbus::block_on(a.ask(":1.1", "free up space"));
+        assert_eq!(all.status, ReplyStatus::Done);
+        assert!(
+            all.message.starts_with("There's nothing to clean up"),
+            "{}",
+            all.message
+        );
+        let status = zbus::block_on(a.ask(":1.1", "what's taking up space"));
+        assert!(status.actions.is_empty());
     }
 
     #[test]

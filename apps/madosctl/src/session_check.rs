@@ -17,6 +17,11 @@
 //! server and KWin really apply each change at once, then puts the user's
 //! settings back.
 //!
+//! "Free up space" is checked too: the system service must size the system
+//! items under its real sandbox (journal, crash dumps, Flatpak asked what is
+//! unused), and the assistant must empty a trash holding only a test file,
+//! after confirming. A trash with anything else in it is left alone.
+//!
 //! Then it checks the Ask bar's global shortcut end to end: the smoke test
 //! presses Meta+Space on the VM's virtual keyboard once it sees `MADOS_APPS`,
 //! and this check waits for the bar (`org.mados.Ask`) to claim its bus name.
@@ -155,6 +160,15 @@ pub struct Report {
     /// when the display can't change colours (a VM's virtual GPU may not).
     #[serde(default)]
     pub night_light: String,
+    /// "Free up space": the system service sized the system items and the
+    /// assistant emptied a trash holding a test file: "ok", or the step that
+    /// failed; `ok-trash-skipped` when the trash held the user's own files.
+    #[serde(default)]
+    pub cleanup: String,
+    /// What the system service found, for humans: `system_logs:3,crash_reports:0,…`
+    /// (file counts) or `ITEM:problem`.
+    #[serde(default)]
+    pub cleanup_found: String,
 }
 
 /// Result of the Ask bar key-press check.
@@ -196,6 +210,8 @@ impl Report {
             ("checkup_findings", &self.checkup_findings),
             ("dnd", &self.dnd),
             ("night_light", &self.night_light),
+            ("cleanup", &self.cleanup),
+            ("cleanup_found", &self.cleanup_found),
         ] {
             if !v.is_empty() {
                 parts.push(format!("{k}={v}"));
@@ -574,6 +590,73 @@ fn night_light_mode(conn: &zbus::blocking::Connection) -> Option<u32> {
     p.get_property("mode").ok()
 }
 
+/// `system_logs:3,crash_reports:0,unused_runtimes:problem` from the daemon's report.
+pub fn cleanup_found(r: &mados_api::cleanup::Report) -> String {
+    let parts: Vec<String> = r
+        .entries
+        .iter()
+        .map(|e| match &e.problem {
+            Some(_) => format!("{}:problem", e.item.id()),
+            None => format!("{}:{}", e.item.id(), e.count),
+        })
+        .collect();
+    if parts.is_empty() {
+        "none".into()
+    } else {
+        parts.join(",")
+    }
+}
+
+/// "Free up space": the daemon's system scan, then the assistant empties a
+/// trash that holds only a test file. Returns (result, what the daemon found).
+fn check_cleanup(conn: &zbus::blocking::Connection) -> (String, String) {
+    use mados_api::cleanup::{self, Item};
+    let report = (|| -> zbus::Result<cleanup::Report> {
+        let sys = zbus::blocking::Connection::system()?;
+        let json = mados_api::SystemProxyBlocking::new(&sys)?.get_cleanup_status()?;
+        serde_json::from_str(&json).map_err(|e| zbus::Error::Failure(e.to_string()))
+    })();
+    let report = match report {
+        Ok(r) => r,
+        Err(e) => return (format!("daemon-error-{}", token(&e.to_string())), "unknown".into()),
+    };
+    let found = cleanup_found(&report);
+    let complete = Item::SYSTEM
+        .iter()
+        .all(|i| report.entry(*i).is_some_and(|e| e.problem.is_none()));
+    if !complete {
+        return ("daemon-scan-incomplete".into(), found);
+    }
+    let Some(dirs) = cleanup::UserDirs::from_env() else {
+        return ("no-home".into(), found);
+    };
+    let files = dirs.trash.join("files");
+    if std::fs::read_dir(&files).is_ok_and(|mut d| d.next().is_some()) {
+        return ("ok-trash-skipped".into(), found);
+    }
+    let result = (|| -> Result<(), String> {
+        let info = dirs.trash.join("info");
+        std::fs::create_dir_all(&files).map_err(|e| format!("trash-{}", token(&e.to_string())))?;
+        std::fs::create_dir_all(&info).map_err(|e| format!("trash-{}", token(&e.to_string())))?;
+        std::fs::write(files.join("mados-smoke-test.txt"), vec![b'x'; 64 << 10])
+            .map_err(|e| format!("trash-{}", token(&e.to_string())))?;
+        std::fs::write(
+            info.join("mados-smoke-test.txt.trashinfo"),
+            "[Trash Info]\nPath=/tmp/mados-smoke-test.txt\nDeletionDate=2026-12-14T00:00:00\n",
+        )
+        .map_err(|e| format!("trash-{}", token(&e.to_string())))?;
+        ask_and_confirm(conn, "Empty the trash")?;
+        if files.join("mados-smoke-test.txt").exists() {
+            return Err("trash-not-emptied".into());
+        }
+        Ok(())
+    })();
+    // Never leave the test file behind, whatever happened.
+    let _ = std::fs::remove_file(files.join("mados-smoke-test.txt"));
+    let _ = std::fs::remove_file(dirs.trash.join("info/mados-smoke-test.txt.trashinfo"));
+    (result.map(|()| "ok".to_string()).unwrap_or_else(|e| e), found)
+}
+
 /// Puts a settings file back as it was (removed if it did not exist).
 fn restore(path: &Path, before: Option<Vec<u8>>) {
     let _ = match before {
@@ -745,6 +828,7 @@ pub fn run(args: &[&str]) -> i32 {
     let (checkup, checkup_findings) = check_health();
     let dnd = check_dnd(&conn);
     let night_light = check_night_light(&conn);
+    let (cleanup, cleanup_found) = check_cleanup(&conn);
     let report = Report {
         schema: REPORT_SCHEMA,
         apps: results,
@@ -763,10 +847,12 @@ pub fn run(args: &[&str]) -> i32 {
         checkup_findings,
         dnd,
         night_light,
+        cleanup,
+        cleanup_found,
     };
     println!(
         "audio: {} daemon: {} bootc: {} assistant: {} first_run: {} kde_welcome: {} defaults: {} flathub: {} sound: {} \
-         ask_shortcut: {} checkup: {} findings: {} dnd: {} night_light: {}",
+         ask_shortcut: {} checkup: {} findings: {} dnd: {} night_light: {} cleanup: {} cleanup_found: {}",
         report.audio,
         report.daemon,
         report.bootc,
@@ -780,7 +866,9 @@ pub fn run(args: &[&str]) -> i32 {
         report.checkup,
         report.checkup_findings,
         report.dnd,
-        report.night_light
+        report.night_light,
+        report.cleanup,
+        report.cleanup_found
     );
     for mut c in children {
         let _ = c.kill();
@@ -1056,12 +1144,14 @@ mod tests {
             checkup_findings: "none".into(),
             dnd: "ok".into(),
             night_light: "ok-nocolour".into(),
+            cleanup: "ok".into(),
+            cleanup_found: "system_logs:2,crash_reports:0,unused_runtimes:problem".into(),
         };
         assert_eq!(
             r.marker(),
             "terminal=ok browser=running audio=ok daemon=ok bootc=ok first_run=running kde_welcome=absent defaults=ok \
              store=ok flathub=ok sound=ok ask_shortcut=meta+space checkup=ok checkup_findings=none \
-             dnd=ok night_light=ok-nocolour"
+             dnd=ok night_light=ok-nocolour cleanup=ok cleanup_found=system_logs:2,crash_reports:0,unused_runtimes:problem"
         );
         let hr = mados_api::health::HealthReport {
             schema: 1,

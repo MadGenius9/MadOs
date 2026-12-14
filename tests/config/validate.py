@@ -325,13 +325,16 @@ def validate_xml(tree: Path, staged: bool) -> None:
         if policy.exists():
             root = ET.parse(policy).getroot()
             ids = {a.get("id") for a in root.findall("action")}
-            for action in ("org.mados.system.power", "org.mados.system.updates.check", "org.mados.system.updates.apply"):
+            for action in ("org.mados.system.power", "org.mados.system.updates.check", "org.mados.system.updates.apply",
+                           "org.mados.system.cleanup"):
                 check(action in ids, f"polkit action {action} missing")
-            apply = next((a for a in root.findall("action") if a.get("id") == "org.mados.system.updates.apply"), None)
-            if apply is not None:
-                check(all((apply.findtext(f"defaults/{k}") or "").startswith("auth_admin")
-                          for k in ("allow_any", "allow_inactive", "allow_active")),
-                      "updates.apply must always require admin authentication")
+            # Changing the OS and deleting everyone's system logs: an administrator decides.
+            for admin_only in ("org.mados.system.updates.apply", "org.mados.system.cleanup"):
+                act = next((a for a in root.findall("action") if a.get("id") == admin_only), None)
+                if act is not None:
+                    check(all((act.findtext(f"defaults/{k}") or "").startswith("auth_admin")
+                              for k in ("allow_any", "allow_inactive", "allow_active")),
+                          f"{admin_only.removeprefix('org.mados.system.')} must always require admin authentication")
             for a in root.findall("action"):
                 any_ = a.findtext("defaults/allow_any")
                 check(any_ != "yes", f"polkit {a.get('id')}: allow_any must not be yes")

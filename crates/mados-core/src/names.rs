@@ -32,3 +32,5 @@ pub const ACTION_POWER: &str = "org.mados.system.power";
 pub const ACTION_UPDATES_CHECK: &str = "org.mados.system.updates.check";
 /// Stage an update or switch to the rollback deployment (admin auth).
 pub const ACTION_UPDATES_APPLY: &str = "org.mados.system.updates.apply";
+/// Clean old system logs, crash reports and unused Flatpak runtimes (admin auth).
+pub const ACTION_CLEANUP: &str = "org.mados.system.cleanup";

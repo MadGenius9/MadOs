@@ -60,6 +60,10 @@ computer?" replaced "Open Wi-Fi settings" among the examples.
 Light" and "What's wrong with my computer?" (four, so the bar keeps its
 width). Both changes ask first, like any other (ADR-010).
 
+**Free up space (2026-12-14).** "Free up space" replaced "How much battery
+is left?" among the examples. It answers with a question listing what would
+be deleted and how much each frees (ADR-011).
+
 ## Verification
 
 - Unit tests map every reply status to what the bar shows (`mados-ask`).

@@ -64,7 +64,7 @@ are **not** presented as MadOS technology.
 | **mados-core** | implemented | `crates/mados-core`: product metadata, system information, logging, stable names |
 | **mados-audio** | implemented | `crates/mados-audio`: output and input devices, default device, volume, mute and a change watcher through the user's sound server; separate crate so root services and tools (madosctl) never link audio libraries |
 | **mados-api** | implemented | `crates/mados-api`: D-Bus contracts and client proxies; `network` (NetworkManager), `bluetooth` (BlueZ), `display` (sysfs + logind) and `accounts` (AccountsService) clients; `mock-system-services` example for UI work |
-| **mados-daemon** (system service; part of *mados-permissions*) | implemented | `services/mados-daemon`: `org.mados.System1`; polkit-checked power actions via logind; bootc status |
+| **mados-daemon** (system service; part of *mados-permissions*) | implemented | `services/mados-daemon`: `org.mados.System1`; polkit-checked power actions via logind; bootc status; system part of "Free up space" (ADR-011) |
 | **mados-permissions** | partial | polkit actions in `system/templates/org.mados.system.policy`, enforced in mados-daemon; assistant policy in `services/mados-ai/src/policy.rs` |
 | **mados-ai** | partial (architecture, rule-based provider, opt-in Claude provider) | `services/mados-ai`; see [ADR-003](ADR-003-mados-ai.md) and [ADR-009](ADR-009-ai-brain.md) (AI brain: off by default, user's own Anthropic API key in the keyring, offline rules as fallback) |
 | **mados-ask** (Ask bar) | implemented | `apps/mados-ask` (GTK 4): Meta+Space anywhere opens a bar that talks to `org.mados.Assistant1` (Ask/Confirm/Cancel only); the shortcut is a kglobalaccel desktop-file default; see [ADR-008](ADR-008-ask-bar.md) |
@@ -112,11 +112,14 @@ or a privileged command.
 | `CheckForUpdate() → s` (JSON `UpdateStatus` incl. `cached_update`) | method | polkit `org.mados.system.updates.check` |
 | `StartUpdate()`, `StartRollback()` | method (background job) | polkit `org.mados.system.updates.apply` (admin) |
 | `UpdateJobFinished(s operation, b success, s message)` | signal | — |
+| `GetCleanupStatus() → s` (JSON `cleanup::Report`: old system logs, crash reports, unused Flatpak runtimes, what is kept) | method | none (read-only) |
+| `FreeUpSpace(as items) → s` (JSON `cleanup::Outcome`) | method | polkit `org.mados.system.cleanup` (admin); only the three system item names |
 | `Busy` (b) | property | none |
 | `Version` (s), `ApiLevel` (u) | property | none |
 
 Errors: `org.mados.System1.Error.NotAuthorized`, `…Error.Failed`, `…Error.Busy`
-(another update/rollback job is running). `ApiLevel` is 2.
+(another update/rollback job, or cleanup, is running), `…Error.InvalidArgs`
+(an unknown cleanup item). `ApiLevel` is 3.
 
 `org.mados.Assistant1` (session bus, `/org/mados/Assistant1`, mados-ai, user):
 `Ask(s) → s`, `Confirm(s) → s`, `Cancel(s)`, properties `Provider` and `Local`
@@ -151,6 +154,7 @@ service's own D-Bus API is used directly, which already enforces polkit):
 | Updates | **org.mados.System1** → bootc | **done**: status, check, stage, rollback (progress reporting later) |
 | Do Not Disturb, Night Light | Plasma notification server (`plasmanotifyrc`), KWin (`kwinrc` `[NightColor]`, `org.kde.KWin.NightLight`) | **done**: `mados_api::dnd` and `mados_api::night_light`, shared by Settings and mados-ai, write the user's own KDE keys and send KConfig's `ConfigChanged` so Plasma and KWin reload live; live state from `Inhibited` and KWin's Night Light properties; no privileges involved ([ADR-010](ADR-010-quiet-and-night-light.md)) |
 | Storage info | mados-core (unprivileged statvfs) | done |
+| Free up space | the user's files (trash, previews, caches); journald, systemd-coredump and Flatpak for system files | **done** ([ADR-011](ADR-011-free-up-space.md)): `mados_api::cleanup`, shared by Settings → Storage and mados-ai: a closed list of items, sized first, cleaned after the user agrees. The user's items are deleted as the user; system items through **org.mados.System1** `FreeUpSpace` (polkit `org.mados.system.cleanup`, admin), which runs `journalctl --vacuum-time=14d` and `flatpak uninstall --system --unused`. The rollback deployment is always kept |
 | Health check | `mados_api::health`, reading the owners above plus systemd's failed units (system and user managers) | **done**: shared by Settings → Health check and mados-ai; the only change it makes itself is systemd `RestartUnit` of a unit that is failed right now, authorized by systemd (polkit `org.freedesktop.systemd1.manage-units` for system services, none for the user's own) |
 | System info | mados-core / org.mados.System1 | done |
 | User session | logind | — |
@@ -178,7 +182,7 @@ Implemented with real data/actions in 0.1: **About**, **Health check**
 filesystems, nearly full memory, a busy processor, low or worn battery,
 offline or no internet, an update waiting for a restart or undone, failed
 system and user services; each finding in plain English with a fix button
-where one is safe, asking first: open the right page, Wi-Fi on through
+where one is safe, asking first: free up space (low disk), open the right page, Wi-Fi on through
 NetworkManager, restart through mados-daemon, start a failed service again
 through systemd `RestartUnit`, which authorizes system services with its own
 polkit action), **Network & Wi-Fi**
@@ -202,7 +206,12 @@ profiles and per-app volume still delegated to KDE),
 roles; account changes still delegated to KDE), **Applications** (installed
 apps from desktop entries: system image, system and user Flatpaks;
 "Get Apps", "Browse Games" and "Get Steam" open Discover, ADR-007),
-**Storage**, **Power** (battery charge, state, time left and health from
+**Storage** (disk usage; "Free up space": trash, picture previews, app
+cache files unused for 30 days, system logs older than two weeks, crash
+reports and unused Flatpak runtimes, each with its size and a tick box,
+cleaned after a question with the amounts; system items need an
+administrator password; the previous system version is always kept,
+ADR-011), **Power** (battery charge, state, time left and health from
 UPower; power mode through the power-profiles API; dim, screen-off and sleep
 timeouts plugged in and on battery, saved as the user's PowerDevil settings;
 restart/shut down through mados-daemon; lid and power-button actions still
@@ -242,3 +251,4 @@ target rather than from screenshots. See [testing.md](../development/testing.md)
 - [ADR-008](ADR-008-ask-bar.md) — Ask bar on Meta+Space (KDE global shortcut, assistant over D-Bus)
 - [ADR-009](ADR-009-ai-brain.md) — Opt-in AI brain: Claude interprets requests, user's own API key in the keyring, offline fallback
 - [ADR-010](ADR-010-quiet-and-night-light.md) — Do Not Disturb and Night Light through KDE's own settings and change signal
+- [ADR-011](ADR-011-free-up-space.md) — Free up space: a closed list of safe cleanups, sized first, confirmed with the amounts

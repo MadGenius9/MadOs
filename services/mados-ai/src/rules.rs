@@ -4,7 +4,7 @@
 //! text. It exists so the full request → intent → policy → API pipeline works
 //! without any model, offline, and as a fallback.
 
-use crate::intent::{Intent, NightLightMode, SettingsPage};
+use crate::intent::{CleanupItem, Intent, NightLightMode, SettingsPage};
 
 fn has_any(text: &str, words: &[&str]) -> bool {
     words.iter().any(|w| text.contains(w))
@@ -309,6 +309,94 @@ fn is_health_question(t: &str) -> bool {
         ))
 }
 
+/// "Free up space", "empty the trash", "clear the cache", "how much space
+/// can I free?".
+fn cleanup(t: &str) -> Option<Intent> {
+    let all = || Intent::FreeUpSpace {
+        items: CleanupItem::ALL.to_vec(),
+    };
+    let question = has_any(
+        t,
+        &[
+            "how much space can",
+            "how much can i free",
+            "how much disk space can",
+            "what can i clean",
+            "what can i delete",
+            "what can i remove",
+            "what's taking up space",
+            "whats taking up space",
+            "what is taking up space",
+            "what takes up space",
+            "what's using my disk",
+            "what is using my disk",
+            "what's using disk space",
+            "what is using disk space",
+        ],
+    );
+    if question {
+        return Some(Intent::CleanupStatus);
+    }
+    let trash = has_any(t, &["trash", "recycle bin", "wastebasket", "rubbish bin"]);
+    if trash && has_any(t, &["empty", "clear", "clean", "delete"]) {
+        return Some(Intent::FreeUpSpace {
+            items: vec![CleanupItem::Trash],
+        });
+    }
+    if has_any(
+        t,
+        &[
+            "clear the cache",
+            "clear cache",
+            "clear my cache",
+            "clean the cache",
+            "clean cache",
+            "delete cache",
+        ],
+    ) {
+        return Some(Intent::FreeUpSpace {
+            items: vec![CleanupItem::Thumbnails, CleanupItem::OldCache],
+        });
+    }
+    let room = has_any(t, &["space", "disk", "storage", "room"]);
+    let cleans = has_any(t, &["free up", "clean up", "cleanup", "clean my", "make"]);
+    if (room && cleans)
+        || has_any(
+            t,
+            &[
+                "free space",
+                "free some space",
+                "make space",
+                "make some space",
+                "make room",
+                "need more space",
+                "need space",
+                "disk cleanup",
+                "clean up my disk",
+                "clean up the disk",
+                "clean up disk",
+                "clean up storage",
+                "clean up my storage",
+                "clean up my computer",
+                "clean up my laptop",
+                "cleanup my computer",
+                "clean my computer",
+                "clean my laptop",
+                "disk is full",
+                "storage is full",
+                "out of space",
+                "out of disk space",
+                "running out of space",
+                "low on space",
+                "low on disk",
+            ],
+        )
+    {
+        return Some(all());
+    }
+    None
+}
+
 pub fn parse(input: &str) -> Option<Intent> {
     let t = input.trim().to_lowercase();
     let t = t.trim_end_matches(['.', '?', '!']).trim();
@@ -340,6 +428,10 @@ pub fn parse(input: &str) -> Option<Intent> {
         return Some(Intent::OpenSettings { page });
     }
     if let Some(intent) = status_question(t) {
+        return Some(intent);
+    }
+    // Before the health check: "clean up my computer" is a cleanup.
+    if let Some(intent) = cleanup(t) {
         return Some(intent);
     }
     if is_health_question(t) {
@@ -679,6 +771,51 @@ mod tests {
             p("disconnect from wifi"),
             Some(Intent::DisconnectDevice { name: "wifi".into() })
         );
+    }
+
+    #[test]
+    fn cleanup_requests() {
+        let all = Some(Intent::FreeUpSpace {
+            items: CleanupItem::ALL.to_vec(),
+        });
+        for q in [
+            "Free up space",
+            "free up some disk space please",
+            "My disk is full",
+            "I'm running out of space",
+            "Clean up my computer",
+            "disk cleanup",
+            "make room on my laptop",
+        ] {
+            assert_eq!(p(q), all, "{q}");
+        }
+        let trash = Some(Intent::FreeUpSpace {
+            items: vec![CleanupItem::Trash],
+        });
+        assert_eq!(p("Empty the trash"), trash);
+        assert_eq!(p("clear my recycle bin"), trash);
+        assert_eq!(
+            p("Clear the cache"),
+            Some(Intent::FreeUpSpace {
+                items: vec![CleanupItem::Thumbnails, CleanupItem::OldCache]
+            })
+        );
+        for q in [
+            "How much space can I free?",
+            "What's taking up space?",
+            "what can i delete to get more space",
+        ] {
+            assert_eq!(p(q), Some(Intent::CleanupStatus), "{q}");
+        }
+        // Not cleanups.
+        assert_eq!(
+            p("open storage settings"),
+            Some(Intent::OpenSettings {
+                page: SettingsPage::Storage
+            })
+        );
+        assert_ne!(p("what's in the trash"), trash);
+        assert_eq!(p("What's wrong with my computer?"), Some(Intent::HealthCheck));
     }
 
     #[test]

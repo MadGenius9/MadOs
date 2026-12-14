@@ -64,6 +64,9 @@ pub enum Fix {
     TurnWifiOn,
     /// Restart the computer to finish installing an update.
     Restart,
+    /// Show what can be cleaned safely (trash, old caches and logs, unused
+    /// runtimes) and clean it after the user agrees ([`crate::cleanup`]).
+    FreeUpSpace,
     /// Start a failed service again (systemd `RestartUnit`); `user` for the
     /// user's own service manager.
     RestartService { unit: String, user: bool },
@@ -76,6 +79,7 @@ impl Fix {
             Fix::OpenSettings { page } => format!("Open {} settings", page_title(page)),
             Fix::TurnWifiOn => "Turn Wi-Fi on".into(),
             Fix::Restart => "Restart now".into(),
+            Fix::FreeUpSpace => "Free up space".into(),
             Fix::RestartService { .. } => "Try again".into(),
         }
     }
@@ -84,7 +88,8 @@ impl Fix {
     /// nothing (opening a page).
     pub fn question(&self) -> Option<String> {
         match self {
-            Fix::OpenSettings { .. } => None,
+            // Shows what can be cleaned; the cleanup asks with the amounts.
+            Fix::OpenSettings { .. } | Fix::FreeUpSpace => None,
             Fix::TurnWifiOn => Some("Turn Wi-Fi on?".into()),
             Fix::Restart => Some("Restart the computer now to finish the update? Unsaved work may be lost.".into()),
             Fix::RestartService { unit, user } => Some(format!(
@@ -323,12 +328,12 @@ fn storage(disks: &[StorageInfo], r: &mut HealthReport) {
             detail: format!(
                 "{free} {}",
                 if critical {
-                    "Apps can fail to save files and updates can't install. Remove files or apps you don't need."
+                    "Apps can fail to save files and updates can't install. Free up space safely, or remove files or apps you don't need."
                 } else {
-                    "Removing files or apps you don't need keeps the computer working well."
+                    "Freeing up space (trash, old caches and logs) keeps the computer working well."
                 }
             ),
-            fix: open("storage"),
+            fix: Some(Fix::FreeUpSpace),
         });
     }
 }
@@ -893,7 +898,7 @@ mod tests {
         let r = evaluate(&i);
         assert_eq!(ids(&r), ["disk-low:/var"]);
         assert_eq!(r.findings[0].severity, Severity::Warning);
-        assert_eq!(r.findings[0].fix, open("storage"));
+        assert_eq!(r.findings[0].fix, Some(Fix::FreeUpSpace));
         assert!(
             r.findings[0].detail.contains("8.0 GiB of 100.0 GiB"),
             "{}",

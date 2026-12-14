@@ -343,6 +343,24 @@ pub fn intent_schema() -> Value {
             )],
         ),
         variant("check_updates", "Check whether a system update is available.", &[]),
+        variant(
+            "cleanup_status",
+            "How much disk space can be freed safely, what is taking up space that can be cleaned.",
+            &[],
+        ),
+        variant(
+            "free_up_space",
+            "Free up disk space: empty the trash, delete picture previews and old app cache files, old system logs, crash reports, unused app runtimes. Pick only what the user asked for; all of them for a general \"free up space\" or \"my disk is full\". The user is shown the amounts and asked before anything is deleted.",
+            &[(
+                "items",
+                json!({
+                    "type": "array",
+                    "items": {"type": "string", "enum": mados_api::cleanup::Item::ALL.map(|i| i.id())},
+                    "minItems": 1,
+                    "description": "trash; thumbnails = picture previews; old_cache = app cache files unused for 30 days; system_logs = system logs older than 2 weeks; crash_reports; unused_runtimes = Flatpak runtimes no app needs",
+                }),
+            )],
+        ),
         variant("install_update", "Download and install the system update.", &[]),
         variant(
             "connect_device",
@@ -431,6 +449,10 @@ mod tests {
             },
             Intent::CheckUpdates,
             Intent::InstallUpdate,
+            Intent::CleanupStatus,
+            Intent::FreeUpSpace {
+                items: vec![crate::intent::CleanupItem::Trash],
+            },
             Intent::ConnectDevice {
                 name: "headphones".into(),
             },
@@ -468,6 +490,8 @@ mod tests {
                 | Intent::SetNightLight { .. }
                 | Intent::CheckUpdates
                 | Intent::InstallUpdate
+                | Intent::CleanupStatus
+                | Intent::FreeUpSpace { .. }
                 | Intent::ConnectDevice { .. }
                 | Intent::DisconnectDevice { .. }
                 | Intent::OpenSettings { .. }
