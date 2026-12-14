@@ -5,8 +5,12 @@
   D-Bus tests of `GetCleanupStatus`/`FreeUpSpace` authorization on a
   private bus, Flatpak's real behaviour in a Fedora 44 container (its
   "unused" list and answering "n"), and headless (GTK Broadway) in Settings
-  and the Ask bar against the development system service. The VM smoke step
-  `cleanup` checks it on the real image.
+  and the Ask bar against the development system service. **Verified in a
+  VM** (CI image job on PR 19): in the real Plasma session the daemon
+  scanned system logs, crash reports and unused runtimes without problems,
+  and asking the assistant "Empty the trash" (confirmed) removed a test
+  file from the user's trash (`cleanup=ok`). Cleaning system items needs an
+  administrator password, so it is covered by unit and D-Bus tests only.
 - **Date:** 2026-12-14
 
 ## Context
