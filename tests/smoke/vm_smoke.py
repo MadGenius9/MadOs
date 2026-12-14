@@ -36,6 +36,11 @@ Boots an image in QEMU (UEFI) and checks, in order:
                 notification server and KWin applied each change at once;
                 night_light=ok-nocolour when the virtual display can't change
                 colours (still a pass: KWin took the setting)
+     cleanup    MADOS_APPS cleanup=ok: "Free up space" works on the real system:
+                mados-daemon sized old logs, crash reports and unused Flatpak
+                runtimes under its sandbox (cleanup_found=… for humans), and the
+                assistant emptied a trash holding a test file after confirming
+                (ok-trash-skipped, still a pass, when the trash held other files)
      askbar     MADOS_APPS ask_shortcut=meta+space, then Meta+Space pressed on
                 the VM's keyboard (QMP send-key) opens the Ask bar: MADOS_ASK
                 opened=ok (ADR-008); screenshot ask-bar.png
@@ -352,6 +357,13 @@ def run(ns: argparse.Namespace) -> int:
             else:
                 ok = quiet["dnd"] == "ok" and quiet["night_light"] in ("ok", "ok-nocolour")
                 report.add("quiet", "pass" if ok else "fail", " ".join(f"{k}={v}" for k, v in quiet.items()))
+            cleanup = res.get("cleanup")
+            if cleanup is None:
+                report.add("cleanup", "skip", "image predates the Free up space check")
+            else:
+                found = res.get("cleanup_found", "?")
+                report.add("cleanup", "pass" if cleanup in ("ok", "ok-trash-skipped") else "fail",
+                           f"cleanup={cleanup} found={found}")
             shortcut = res.get("ask_shortcut")
             if shortcut is None:
                 report.add("askbar", "skip", "image predates the Ask bar check")
@@ -368,6 +380,7 @@ def run(ns: argparse.Namespace) -> int:
             report.add("store", "skip", why)
             report.add("checkup", "skip", why)
             report.add("quiet", "skip", why)
+            report.add("cleanup", "skip", why)
             report.add("askbar", "skip", why)
 
         # 4. network via guest agent

@@ -7,7 +7,9 @@
    check. `mados-ai` and `mados-settings` run as the user.
 2. **No shell from the UI or the assistant.** Applications call D-Bus
    methods on the service that owns the state; services run external
-   programs only by absolute path with fixed arguments (today: `bootc status`).
+   programs only by absolute path with fixed arguments (today: `bootc`,
+   `journalctl --vacuum-time=14d` and `flatpak uninstall --system --unused`
+   for "Free up space", ADR-011).
 3. **Authorize the caller, not the service.** `mados-daemon` checks polkit
    with the *calling* D-Bus peer as subject (`system-bus-name`), so polkit
    evaluates the user's identity and session. Tested in
@@ -40,6 +42,7 @@
 
 | `org.mados.system.updates.check` | auth_admin_keep / auth_admin_keep / yes | `CheckForUpdate` (fetches metadata only) |
 | `org.mados.system.updates.apply` | auth_admin / auth_admin / auth_admin_keep | `StartUpdate`, `StartRollback` — validation enforces admin authentication for every case |
+| `org.mados.system.cleanup` | auth_admin / auth_admin / auth_admin_keep | `FreeUpSpace` (delete archived system logs older than two weeks and crash dumps, remove unused Flatpak runtimes; ADR-011) — validation enforces admin authentication for every case. Item names outside the closed list are refused before polkit; the rollback deployment is never touched |
 
 ## Service hardening
 
@@ -56,6 +59,15 @@ repository) and `/boot` (boot entries). These were set in the first 0.1
 draft, which would have broken updates on a real system. Planned (M7): move
 the bootc mutations into a separate, socket- or D-Bus-activated helper unit
 so the long-running daemon can be sandboxed again.
+
+"Free up space" (ADR-011) adds deletions by the daemon, after polkit
+`org.mados.system.cleanup` (administrator): archived journal files through
+`journalctl --vacuum-time=14d`, regular files directly in
+`/var/lib/systemd/coredump`, and Flatpak runtimes through
+`flatpak uninstall --system --unused`. The daemon never deletes anything in
+home folders (`ProtectHome=yes` stays): the user's trash and caches are
+cleaned by the user's own Settings or assistant process, which never follows
+symbolic links while deleting.
 
 `mados-flathub.service` (adds the Flathub remote once, ADR-007):
 `NoNewPrivileges`, `ProtectSystem=full` (only `/var` stays writable, for

@@ -1,6 +1,7 @@
 //! DEVELOPMENT ONLY: serves the real `SystemService` on the bus in
 //! $DBUS_SYSTEM_BUS_ADDRESS with an allow-all authorizer, no-op power
-//! actions and a simulated bootc, so the Settings UI can be exercised
+//! actions, a simulated bootc and simulated system cleanup (old logs, a
+//! crash report and an unused runtime until cleaned), so the Settings UI can be exercised
 //! without a bootc system. Not installed in any image (examples are never
 //! staged; see scripts/stage-system.py BINARIES).
 //!
@@ -8,9 +9,10 @@
 //!   DBUS_SYSTEM_BUS_ADDRESS=$addr cargo run -p mados-daemon --example dev-system-service &
 //!   DBUS_SYSTEM_BUS_ADDRESS=$addr cargo run -p mados-settings -- --page=updates
 
+use mados_api::cleanup::{Entry, Item, Outcome};
 use mados_api::{Deployment, UpdateStatus};
 use mados_core::names;
-use mados_daemon::{Authorizer, BoxFuture, PowerAction, PowerBackend, SystemService, UpdateBackend};
+use mados_daemon::{Authorizer, BoxFuture, CleanupBackend, PowerAction, PowerBackend, SystemService, UpdateBackend};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -67,6 +69,55 @@ impl UpdateBackend for SimulatedBootc {
     }
 }
 
+/// System items with something to clean until they are cleaned.
+#[derive(Default)]
+struct SimulatedCleanup(Mutex<Vec<Item>>);
+
+impl SimulatedCleanup {
+    fn entry(&self, item: Item) -> Entry {
+        if self.0.lock().unwrap().contains(&item) {
+            return Entry::new(item);
+        }
+        match item {
+            Item::SystemLogs => Entry {
+                bytes: 412 << 20,
+                count: 23,
+                ..Entry::new(item)
+            },
+            Item::CrashReports => Entry {
+                bytes: 96 << 20,
+                count: 2,
+                ..Entry::new(item)
+            },
+            _ => Entry {
+                bytes: 1_234_000_000,
+                count: 2,
+                names: vec!["org.freedesktop.Platform 23.08".into(), "org.kde.Platform 6.6".into()],
+                ..Entry::new(item)
+            },
+        }
+    }
+}
+
+impl CleanupBackend for SimulatedCleanup {
+    fn scan(&self) -> BoxFuture<'_, Vec<Entry>> {
+        let e = Item::SYSTEM.map(|i| self.entry(i)).to_vec();
+        Box::pin(async move { e })
+    }
+    fn clean(&self, items: Vec<Item>) -> BoxFuture<'_, Outcome> {
+        Box::pin(async move {
+            blocking::unblock(|| std::thread::sleep(Duration::from_secs(1))).await;
+            let freed = items.iter().map(|i| (*i, self.entry(*i).bytes)).collect();
+            self.0.lock().unwrap().extend(items);
+            Outcome {
+                schema: 1,
+                freed,
+                failed: vec![],
+            }
+        })
+    }
+}
+
 fn main() {
     let address = std::env::var("DBUS_SYSTEM_BUS_ADDRESS").expect("set DBUS_SYSTEM_BUS_ADDRESS to a private bus");
     let updates = SimulatedBootc(Mutex::new(UpdateStatus {
@@ -77,7 +128,10 @@ fn main() {
         ..Default::default()
     }));
     zbus::block_on(async {
-        let service = SystemService::new(Arc::new(AllowAll), Arc::new(LogPower), Arc::new(updates));
+        let mut service = SystemService::new(Arc::new(AllowAll), Arc::new(LogPower), Arc::new(updates));
+        if std::env::var_os("DEV_NO_SYSTEM_CLEANUP").is_none() {
+            service = service.with_cleanup(Arc::new(SimulatedCleanup::default()));
+        }
         let _conn = zbus::connection::Builder::address(address.as_str())
             .unwrap()
             .name(names::SYSTEM_BUS_NAME)

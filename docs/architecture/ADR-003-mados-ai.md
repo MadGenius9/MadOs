@@ -63,6 +63,8 @@ system APIs over D-Bus: org.mados.System1 (polkit), NetworkManager, BlueZ, login
 | notifications.dnd.set | SetDoNotDisturb { enabled, minutes } | settings | Plasma's `plasmanotifyrc` + KConfig change signal; `minutes` 0 = until turned off, at most 7 days (ADR-010) |
 | display.night_light.set | SetNightLight { mode } | settings | KWin's `kwinrc` `[NightColor]` + KConfig change signal; mode from a closed enum: off, schedule, always_on (ADR-010) |
 | updates.check | CheckUpdates | read-only | org.mados.System1 `CheckForUpdate` (polkit updates.check) |
+| storage.cleanup.status | CleanupStatus | read-only | `mados_api::cleanup` scan (the user's trash and caches; `org.mados.System1.GetCleanupStatus` for system items); offers the cleanup as a reply action (ADR-011) |
+| storage.cleanup | FreeUpSpace { items } | privileged | items from a closed enum; sized first and narrowed to what holds something, then asked with the amounts; the user's items deleted as the user, system items through `org.mados.System1.FreeUpSpace` (polkit admin) (ADR-011) |
 | updates.install | InstallUpdate | privileged | org.mados.System1 `StartUpdate` (confirmation + polkit admin auth); waits for `UpdateJobFinished` |
 | files.search, apps.open, apps.install | … | — | **not implemented** |
 | system.command | RunCommand | forbidden | always denied |
@@ -83,9 +85,11 @@ and are **unverified on real hardware**.
 "What's wrong with my computer?" answers with the findings of
 `mados_api::health` in plain English. A finding may carry a `Fix`, a closed
 enum in `mados_api::health` (open a Settings page, turn Wi-Fi on, restart to
-finish an update, start a failed service again). The assistant maps each fix
-onto an existing intent (`OpenSettings`, `SetWifi`, `Reboot`,
-`RestartService`), runs it through the normal policy, and holds it as a
+finish an update, start a failed service again, free up space). The assistant
+maps each fix onto an existing intent (`OpenSettings`, `SetWifi`, `Reboot`,
+`RestartService`, `FreeUpSpace`; for the last one it sizes the cleanup first
+and offers "Free up 1.6 GiB" with the amounts in its question, or nothing
+when nothing can be freed), runs it through the normal policy, and holds it as a
 pending request of the caller. The reply lists them in `actions` (label,
 request id, and the question to ask first, absent only for read-only ones).
 A client runs one with `Confirm(request_id)` after asking that question, so

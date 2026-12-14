@@ -1,8 +1,9 @@
 //! End-to-end D-Bus test on a private bus: authorization gates power actions.
 
+use mados_api::cleanup::{Entry, Item, Outcome, Report};
 use mados_api::{SystemProxy, UpdateStatus};
 use mados_core::names;
-use mados_daemon::{Authorizer, BoxFuture, PowerAction, PowerBackend, SystemService, UpdateBackend};
+use mados_daemon::{Authorizer, BoxFuture, CleanupBackend, PowerAction, PowerBackend, SystemService, UpdateBackend};
 use std::io::{BufRead, BufReader};
 use std::process::{Child, Command, Stdio};
 use std::sync::{Arc, Mutex};
@@ -347,5 +348,129 @@ fn update_actions_require_their_polkit_actions() {
             vec!["check"],
             "nothing staged without authorization"
         );
+    });
+}
+
+/// Cleanup backend that records what it was asked to clean.
+#[derive(Default)]
+struct RecordingCleanup(Mutex<Vec<Vec<Item>>>);
+
+impl CleanupBackend for RecordingCleanup {
+    fn scan(&self) -> BoxFuture<'_, Vec<Entry>> {
+        Box::pin(async {
+            vec![
+                Entry {
+                    bytes: 4096,
+                    count: 2,
+                    ..Entry::new(Item::SystemLogs)
+                },
+                Entry::new(Item::CrashReports),
+                Entry::failed(Item::UnusedRuntimes, "flatpak timed out"),
+            ]
+        })
+    }
+    fn clean(&self, items: Vec<Item>) -> BoxFuture<'_, Outcome> {
+        let freed = items.iter().map(|i| (*i, 4096)).collect();
+        self.0.lock().unwrap().push(items);
+        Box::pin(async move {
+            Outcome {
+                schema: 1,
+                freed,
+                failed: vec![],
+            }
+        })
+    }
+}
+
+/// Update backend with a previous version to keep.
+struct WithRollback;
+
+impl UpdateBackend for WithRollback {
+    fn status(&self) -> BoxFuture<'_, UpdateStatus> {
+        Box::pin(async {
+            UpdateStatus {
+                schema: 1,
+                available: true,
+                rollback: Some(mados_api::Deployment {
+                    version: Some("0.1.0-dev".into()),
+                    timestamp: Some("2026-12-01T10:00:00Z".into()),
+                    ..Default::default()
+                }),
+                ..Default::default()
+            }
+        })
+    }
+    fn check(&self) -> BoxFuture<'_, Result<UpdateStatus, String>> {
+        Box::pin(async { Err("unused".into()) })
+    }
+    fn stage(&self) -> BoxFuture<'_, Result<String, String>> {
+        Box::pin(async { Err("unused".into()) })
+    }
+    fn rollback(&self) -> BoxFuture<'_, Result<String, String>> {
+        Box::pin(async { Err("unused".into()) })
+    }
+}
+
+#[test]
+fn cleanup_is_read_freely_and_cleaned_only_when_authorized() {
+    let Some(bus) = PrivateBus::start() else {
+        eprintln!("SKIP: dbus-daemon not available");
+        return;
+    };
+    zbus::block_on(async {
+        for allowed in [false, true] {
+            let cleanup = Arc::new(RecordingCleanup::default());
+            let actions = if allowed { vec![names::ACTION_CLEANUP] } else { vec![] };
+            let service = SystemService::new(
+                Arc::new(Allow(actions)),
+                Arc::new(RecordingPower::default()),
+                Arc::new(WithRollback),
+            )
+            .with_cleanup(cleanup.clone());
+            let _server = zbus::connection::Builder::address(bus.address.as_str())
+                .unwrap()
+                .name(names::SYSTEM_BUS_NAME)
+                .unwrap()
+                .serve_at(names::SYSTEM_OBJECT_PATH, service)
+                .unwrap()
+                .build()
+                .await
+                .unwrap();
+            let client = zbus::connection::Builder::address(bus.address.as_str())
+                .unwrap()
+                .build()
+                .await
+                .unwrap();
+            let proxy = SystemProxy::new(&client).await.unwrap();
+
+            // Reading needs no authorization; it names what is kept.
+            let report: Report = serde_json::from_str(&proxy.get_cleanup_status().await.unwrap()).unwrap();
+            assert_eq!(report.cleanable(), [Item::SystemLogs]);
+            assert_eq!(
+                report.kept,
+                ["The previous system version (0.1.0-dev, 2026-12-01) is kept so you can undo an update."]
+            );
+
+            // User items and unknown names are refused before polkit.
+            for bad in [vec!["trash"], vec!["/var/log"], vec![]] {
+                let err = proxy.free_up_space(&bad).await.expect_err("invalid items");
+                assert_eq!(error_name(&err), "org.mados.System1.Error.InvalidArgs", "{bad:?}");
+            }
+            let r = proxy
+                .free_up_space(&["system_logs", "unused_runtimes", "system_logs"])
+                .await;
+            if allowed {
+                let out: Outcome = serde_json::from_str(&r.unwrap()).unwrap();
+                assert_eq!(out.total(), 8192);
+                assert_eq!(
+                    *cleanup.0.lock().unwrap(),
+                    [vec![Item::SystemLogs, Item::UnusedRuntimes]]
+                );
+            } else {
+                assert_eq!(error_name(&r.unwrap_err()), "org.mados.System1.Error.NotAuthorized");
+                assert!(cleanup.0.lock().unwrap().is_empty(), "nothing cleaned without polkit");
+            }
+            drop(_server);
+        }
     });
 }
