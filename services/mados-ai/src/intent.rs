@@ -14,6 +14,8 @@ pub enum Intent {
     SystemInfo,
     BatteryStatus,
     DiagnosePerformance,
+    /// "What's wrong with my computer?": the health check, with fixes offered.
+    HealthCheck,
     NetworkStatus,
     BluetoothStatus,
     PowerOff,
@@ -35,6 +37,13 @@ pub enum Intent {
     },
     CheckUpdates,
     InstallUpdate,
+    /// Start a failed service again (a health check fix). Only units that
+    /// are failed when it runs are restarted; `user` = the user's own
+    /// service manager.
+    RestartService {
+        unit: String,
+        user: bool,
+    },
     /// Connect an already paired Bluetooth device.
     ConnectDevice {
         name: String,
@@ -67,6 +76,7 @@ pub enum Intent {
 #[serde(rename_all = "snake_case")]
 pub enum SettingsPage {
     About,
+    Health,
     Network,
     Bluetooth,
     Display,
@@ -81,8 +91,9 @@ pub enum SettingsPage {
 }
 
 impl SettingsPage {
-    pub const ALL: [SettingsPage; 12] = [
+    pub const ALL: [SettingsPage; 13] = [
         Self::About,
+        Self::Health,
         Self::Network,
         Self::Bluetooth,
         Self::Display,
@@ -100,6 +111,7 @@ impl SettingsPage {
     pub fn id(self) -> &'static str {
         match self {
             Self::About => "about",
+            Self::Health => "health",
             Self::Network => "network",
             Self::Bluetooth => "bluetooth",
             Self::Display => "display",
@@ -118,6 +130,7 @@ impl SettingsPage {
     pub fn title(self) -> &'static str {
         match self {
             Self::About => "About",
+            Self::Health => "Health check",
             Self::Network => "Network & Wi-Fi",
             Self::Bluetooth => "Bluetooth",
             Self::Display => "Display",
@@ -171,6 +184,13 @@ impl Intent {
             | Intent::OpenApp { name }
             | Intent::InstallApp { name } => check(name, "name"),
             Intent::FindFile { query } => check(query, "query"),
+            Intent::RestartService { unit, .. } => {
+                if unit.ends_with(".service") && mados_api::health::valid_unit_name(unit) {
+                    Ok(())
+                } else {
+                    Err("invalid service name".into())
+                }
+            }
             _ => Ok(()),
         }
     }

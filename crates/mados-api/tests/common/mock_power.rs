@@ -123,7 +123,25 @@ impl Profiles {
 
 pub struct Systemd {
     pub virtualization: String,
+    /// Failed units: (name, description). Set from `MOCK_FAILED_UNITS`
+    /// (comma-separated `name` or `name=Description`) when serving.
+    pub failed: Arc<Mutex<Vec<(String, String)>>>,
+    pub deny: bool,
+    pub jobs: u32,
 }
+
+type UnitRow = (
+    String,
+    String,
+    String,
+    String,
+    String,
+    String,
+    OwnedObjectPath,
+    u32,
+    String,
+    OwnedObjectPath,
+);
 
 #[interface(name = "org.freedesktop.systemd1.Manager")]
 impl Systemd {
@@ -131,6 +149,72 @@ impl Systemd {
     fn virtualization(&self) -> String {
         self.virtualization.clone()
     }
+
+    fn list_units_by_patterns(&self, states: Vec<String>, _patterns: Vec<String>) -> Vec<UnitRow> {
+        let root: OwnedObjectPath = ObjectPath::try_from("/").unwrap().into();
+        if !states.iter().any(|s| s == "failed") {
+            return Vec::new();
+        }
+        self.failed
+            .lock()
+            .unwrap()
+            .iter()
+            .map(|(name, desc)| {
+                (
+                    name.clone(),
+                    desc.clone(),
+                    "loaded".into(),
+                    "failed".into(),
+                    "failed".into(),
+                    String::new(),
+                    root.clone(),
+                    0,
+                    String::new(),
+                    root.clone(),
+                )
+            })
+            .collect()
+    }
+
+    fn subscribe(&self) {}
+
+    fn unsubscribe(&self) {}
+
+    /// Restarts a unit: it stops being failed unless its name contains
+    /// "broken", whose job fails again.
+    async fn restart_unit(
+        &mut self,
+        name: String,
+        _mode: String,
+        #[zbus(signal_emitter)] emitter: zbus::object_server::SignalEmitter<'_>,
+    ) -> zbus::fdo::Result<OwnedObjectPath> {
+        if self.deny {
+            return Err(zbus::fdo::Error::AccessDenied(
+                "Interactive authentication required.".into(),
+            ));
+        }
+        self.jobs += 1;
+        let job: OwnedObjectPath = ObjectPath::try_from(format!("/org/freedesktop/systemd1/job/{}", self.jobs))
+            .unwrap()
+            .into();
+        let result = if name.contains("broken") {
+            "failed"
+        } else {
+            self.failed.lock().unwrap().retain(|(n, _)| *n != name);
+            "done"
+        };
+        Self::job_removed(&emitter, self.jobs, job.clone(), &name, result).await?;
+        Ok(job)
+    }
+
+    #[zbus(signal)]
+    async fn job_removed(
+        emitter: &zbus::object_server::SignalEmitter<'_>,
+        id: u32,
+        job: OwnedObjectPath,
+        unit: &str,
+        result: &str,
+    ) -> zbus::Result<()>;
 }
 
 pub struct PowerDevil {
@@ -151,6 +235,8 @@ pub struct Mock {
     pub systemd: zbus::Connection,
     pub powerdevil: zbus::Connection,
     pub reloads: Arc<Mutex<u32>>,
+    /// systemd's failed units (name, description); tests change them.
+    pub failed: Arc<Mutex<Vec<(String, String)>>>,
 }
 
 /// Serves all four on `address`; `battery` adds a discharging laptop battery.
@@ -223,6 +309,17 @@ pub async fn serve(address: &str, battery: bool, deny: bool) -> Mock {
         .build()
         .await
         .unwrap();
+    let failed = Arc::new(Mutex::new(
+        std::env::var("MOCK_FAILED_UNITS")
+            .unwrap_or_default()
+            .split(',')
+            .filter(|n| !n.is_empty())
+            .map(|n| match n.split_once('=') {
+                Some((name, desc)) => (name.to_string(), desc.to_string()),
+                None => (n.to_string(), String::new()),
+            })
+            .collect(),
+    ));
     let systemd = zbus::connection::Builder::address(address)
         .unwrap()
         .name("org.freedesktop.systemd1")
@@ -231,6 +328,9 @@ pub async fn serve(address: &str, battery: bool, deny: bool) -> Mock {
             "/org/freedesktop/systemd1",
             Systemd {
                 virtualization: if battery { String::new() } else { "kvm".into() },
+                failed: failed.clone(),
+                deny,
+                jobs: 0,
             },
         )
         .unwrap()
@@ -258,5 +358,6 @@ pub async fn serve(address: &str, battery: bool, deny: bool) -> Mock {
         systemd,
         powerdevil,
         reloads,
+        failed,
     }
 }

@@ -65,6 +65,9 @@ pub struct StorageInfo {
     pub mount_point: String,
     pub total_bytes: u64,
     pub available_bytes: u64,
+    /// Mounted read-only (on bootc, `/` is the read-only system image).
+    #[serde(default)]
+    pub read_only: bool,
 }
 
 /// Environment values that describe the caller's session. Passed explicitly
@@ -255,7 +258,7 @@ impl Probe {
         let mut out = Vec::new();
         for mp in &self.mount_points {
             let path = self.path(mp);
-            let Some((fsid, total, avail)) = statvfs(&path) else {
+            let Some((fsid, total, avail, read_only)) = statvfs(&path) else {
                 continue;
             };
             // Skip mount points on the same filesystem as one already listed.
@@ -267,6 +270,7 @@ impl Probe {
                 mount_point: mp.clone(),
                 total_bytes: total,
                 available_bytes: avail,
+                read_only,
             });
         }
         out
@@ -347,8 +351,8 @@ fn lookup_pci(db: Option<&str>, vendor: &str, device: &str) -> (Option<String>, 
     (vendor_name, None)
 }
 
-/// Returns (filesystem id, total bytes, available bytes).
-fn statvfs(path: &Path) -> Option<(u64, u64, u64)> {
+/// Returns (filesystem id, total bytes, available bytes, read-only).
+fn statvfs(path: &Path) -> Option<(u64, u64, u64, bool)> {
     use std::os::unix::ffi::OsStrExt;
     let c = CString::new(path.as_os_str().as_bytes()).ok()?;
     let mut st: libc::statvfs = unsafe { std::mem::zeroed() };
@@ -362,6 +366,7 @@ fn statvfs(path: &Path) -> Option<(u64, u64, u64)> {
         st.f_fsid as u64,
         st.f_blocks as u64 * frsize,
         st.f_bavail as u64 * frsize,
+        st.f_flag & libc::ST_RDONLY != 0,
     ))
 }
 
@@ -425,7 +430,7 @@ mod tests {
 
     #[test]
     fn statvfs_on_tmp() {
-        let (_, total, avail) = statvfs(Path::new("/tmp")).expect("statvfs /tmp");
+        let (_, total, avail, _) = statvfs(Path::new("/tmp")).expect("statvfs /tmp");
         assert!(total > 0 && avail <= total);
     }
 }

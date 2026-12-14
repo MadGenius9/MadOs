@@ -120,7 +120,9 @@ Errors: `org.mados.System1.Error.NotAuthorized`, `…Error.Failed`, `…Error.Bu
 `org.mados.Assistant1` (session bus, `/org/mados/Assistant1`, mados-ai, user):
 `Ask(s) → s`, `Confirm(s) → s`, `Cancel(s)`, properties `Provider` and `Local`
 (true when requests are processed on the device). Replies are
-JSON `AssistantReply` (`crates/mados-api/src/lib.rs`). The opt-in AI brain
+JSON `AssistantReply` (`crates/mados-api/src/lib.rs`); an answer may carry
+`actions`, follow-ups already held as pending requests of the caller (the
+health check's fixes, ADR-003). The opt-in AI brain
 (ADR-009): `GetBrainStatus() → s`, `SaveApiKey(s) → s`, `ForgetApiKey() → s`,
 `SetBrainEnabled(b) → s` (JSON `BrainStatus`); the key goes to the user's
 keyring (Secret Service, KWallet on Plasma).
@@ -147,6 +149,7 @@ service's own D-Bus API is used directly, which already enforces polkit):
 | Battery, power mode, idle timeouts | UPower, power-profiles API (tuned-ppd), PowerDevil | **done**: `mados_api::power` reads the battery from UPower, switches profiles through the power-profiles API (its polkit action `org.freedesktop.UPower.PowerProfiles.switch-profile`, allowed for the active session), and writes the user's own PowerDevil idle timeouts (`~/.config/powerdevilrc`, the keys KDE's power module writes) before asking PowerDevil to reload over the session bus; no privileges involved |
 | Updates | **org.mados.System1** → bootc | **done**: status, check, stage, rollback (progress reporting later) |
 | Storage info | mados-core (unprivileged statvfs) | done |
+| Health check | `mados_api::health`, reading the owners above plus systemd's failed units (system and user managers) | **done**: shared by Settings → Health check and mados-ai; the only change it makes itself is systemd `RestartUnit` of a unit that is failed right now, authorized by systemd (polkit `org.freedesktop.systemd1.manage-units` for system services, none for the user's own) |
 | System info | mados-core / org.mados.System1 | done |
 | User session | logind | — |
 | User accounts | AccountsService D-Bus | **read-only list done**: `mados_api::accounts`; changes later (AccountsService enforces polkit) |
@@ -165,10 +168,18 @@ versioned API migration.
 
 ## Settings
 
-Categories (sidebar order): About, Network & Wi-Fi, Bluetooth, Display,
+Categories (sidebar order): About, Health check, Network & Wi-Fi, Bluetooth, Display,
 Sound, Power, Storage, Users, Applications, Updates, Assistant, Privacy.
 
-Implemented with real data/actions in 0.1: **About**, **Network & Wi-Fi**
+Implemented with real data/actions in 0.1: **About**, **Health check**
+(`mados_api::health`, shared with the assistant: low disk space on writable
+filesystems, nearly full memory, a busy processor, low or worn battery,
+offline or no internet, an update waiting for a restart or undone, failed
+system and user services; each finding in plain English with a fix button
+where one is safe, asking first: open the right page, Wi-Fi on through
+NetworkManager, restart through mados-daemon, start a failed service again
+through systemd `RestartUnit`, which authorizes system services with its own
+polkit action), **Network & Wi-Fi**
 (NetworkManager status, devices, addresses; Wi-Fi radio switch; scanning,
 listing and joining open, WPA/WPA2/WPA3 Personal and Enhanced Open networks
 with a password prompt, all authorized by NetworkManager's polkit; a profile

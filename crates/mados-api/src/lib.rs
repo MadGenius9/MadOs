@@ -18,6 +18,7 @@ use zbus::proxy;
 pub mod accounts;
 pub mod bluetooth;
 pub mod display;
+pub mod health;
 pub mod network;
 pub mod power;
 
@@ -181,6 +182,21 @@ pub struct AssistantReply {
     /// Present when `status == NeedsConfirmation`.
     pub request_id: Option<String>,
     pub message: String,
+    /// Follow-up actions the assistant offers with an answer (the health
+    /// check's fixes). Each is already a pending request of the caller, run
+    /// with `Confirm(request_id)` after the client asks `question`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub actions: Vec<ReplyAction>,
+}
+
+#[derive(Debug, Clone, Deserialize, Serialize, PartialEq, Eq)]
+pub struct ReplyAction {
+    /// Button label, e.g. "Turn Wi-Fi on".
+    pub label: String,
+    pub request_id: String,
+    /// Question to ask before confirming; None for actions that change
+    /// nothing (opening a Settings page).
+    pub question: Option<String>,
 }
 
 #[cfg(test)]
@@ -195,9 +211,11 @@ mod tests {
             capability: Some("power.reboot".into()),
             request_id: Some("1".into()),
             message: "Reboot now?".into(),
+            actions: vec![],
         };
         let j = serde_json::to_string(&r).unwrap();
         assert!(j.contains("\"needs_confirmation\""), "{j}");
         assert_eq!(serde_json::from_str::<AssistantReply>(&j).unwrap(), r);
+        assert!(!j.contains("actions"), "older clients see the same reply: {j}");
     }
 }

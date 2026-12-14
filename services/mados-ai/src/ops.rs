@@ -9,9 +9,12 @@
 //!   brightness → logind Session.SetBrightness (active session only)
 //!   Bluetooth devices → BlueZ Device1.Connect / Disconnect (paired only)
 //!   Settings pages → org.mados.Settings `show-page` action (session bus)
+//!   health check → `mados_api::health` (read-only); restarting a failed
+//!                service → systemd `RestartUnit` (its polkit for system units)
 
 use crate::intent::SettingsPage;
 use mados_api::bluetooth::{self, DeviceMatch};
+use mados_api::health::{self, HealthReport};
 use mados_core::sysinfo::{self, format_bytes, SessionEnv};
 use std::collections::HashMap;
 use std::future::Future;
@@ -32,6 +35,8 @@ pub trait SystemOps: Send + Sync {
     fn system_info(&self) -> BoxFuture<'_, OpResult>;
     fn battery(&self) -> BoxFuture<'_, OpResult>;
     fn diagnose(&self) -> BoxFuture<'_, OpResult>;
+    fn health(&self) -> BoxFuture<'_, Result<HealthReport, String>>;
+    fn restart_service<'a>(&'a self, unit: &'a str, user: bool) -> BoxFuture<'a, OpResult>;
     fn network_status(&self) -> BoxFuture<'_, OpResult>;
     fn bluetooth_status(&self) -> BoxFuture<'_, OpResult>;
     fn connect_device<'a>(&'a self, name: &'a str) -> BoxFuture<'a, OpResult>;
@@ -119,6 +124,28 @@ impl SystemOps for LiveOps {
     fn diagnose(&self) -> BoxFuture<'_, OpResult> {
         let root = self.root.clone();
         Box::pin(async move { blocking::unblock(move || performance_report(&root)).await })
+    }
+
+    fn health(&self) -> BoxFuture<'_, Result<HealthReport, String>> {
+        Box::pin(
+            async move { Ok(health::check(self.system_bus.as_ref(), self.session_bus.as_ref(), &self.root).await) },
+        )
+    }
+
+    fn restart_service<'a>(&'a self, unit: &'a str, user: bool) -> BoxFuture<'a, OpResult> {
+        Box::pin(async move {
+            let bus = if user {
+                self.session_bus
+                    .as_ref()
+                    .ok_or_else(|| "session bus unavailable".to_string())?
+            } else {
+                self.bus()?
+            };
+            health::restart_failed_unit(bus, unit)
+                .await
+                .map(|()| format!("\"{unit}\" started again without errors."))
+                .map_err(|e| format!("Could not start \"{unit}\" again. {e}"))
+        })
     }
 
     fn network_status(&self) -> BoxFuture<'_, OpResult> {
@@ -503,7 +530,7 @@ pub fn performance_report(root: &Path) -> OpResult {
             ));
         }
     }
-    let top = top_memory_processes(root, 3);
+    let top = health::top_memory_processes(root, 3);
     let mut msg = if findings.is_empty() {
         format!("Nothing looks overloaded right now (load {load1:.2} on {cpus} threads).")
     } else {
@@ -517,32 +544,6 @@ pub fn performance_report(root: &Path) -> OpResult {
         msg.push_str(&format!(" Largest memory users: {}.", list.join(", ")));
     }
     Ok(msg)
-}
-
-fn top_memory_processes(root: &Path, n: usize) -> Vec<(String, u64)> {
-    let Ok(rd) = std::fs::read_dir(root.join("proc")) else {
-        return Vec::new();
-    };
-    let mut procs: Vec<(String, u64)> = rd
-        .filter_map(|e| e.ok())
-        .filter(|e| e.file_name().to_string_lossy().bytes().all(|b| b.is_ascii_digit()))
-        .filter_map(|e| {
-            let status = std::fs::read_to_string(e.path().join("status")).ok()?;
-            let mut name = None;
-            let mut rss = None;
-            for l in status.lines() {
-                if let Some(v) = l.strip_prefix("Name:") {
-                    name = Some(v.trim().to_string());
-                } else if let Some(v) = l.strip_prefix("VmRSS:") {
-                    rss = v.split_whitespace().next().and_then(|x| x.parse().ok());
-                }
-            }
-            Some((name?, rss?))
-        })
-        .collect();
-    procs.sort_by_key(|p| std::cmp::Reverse(p.1));
-    procs.truncate(n);
-    procs
 }
 
 #[cfg(test)]

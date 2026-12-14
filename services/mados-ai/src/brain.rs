@@ -283,6 +283,11 @@ pub fn intent_schema() -> Value {
         variant("system_info", "Questions about this computer: version, hardware, memory, disk space, uptime.", &[]),
         variant("battery_status", "Battery level, charging, time left.", &[]),
         variant("diagnose_performance", "Why the computer is slow, what uses memory or CPU.", &[]),
+        variant(
+            "health_check",
+            "What is wrong with the computer, whether it is OK: checks disk space, memory, battery, network, updates and services, and offers fixes.",
+            &[],
+        ),
         variant("network_status", "Whether Wi-Fi or the internet is connected, which network.", &[]),
         variant("bluetooth_status", "Whether Bluetooth is on, which devices are paired or connected.", &[]),
         variant("power_off", "Shut down / turn off the computer.", &[]),
@@ -372,6 +377,7 @@ mod tests {
             Intent::SystemInfo,
             Intent::BatteryStatus,
             Intent::DiagnosePerformance,
+            Intent::HealthCheck,
             Intent::NetworkStatus,
             Intent::BluetoothStatus,
             Intent::PowerOff,
@@ -404,6 +410,7 @@ mod tests {
                 Intent::SystemInfo
                 | Intent::BatteryStatus
                 | Intent::DiagnosePerformance
+                | Intent::HealthCheck
                 | Intent::NetworkStatus
                 | Intent::BluetoothStatus
                 | Intent::PowerOff
@@ -422,6 +429,9 @@ mod tests {
                 | Intent::OpenApp { .. }
                 | Intent::InstallApp { .. }
                 | Intent::RunCommand { .. } => {}
+                // Not offered to the model: only the health check proposes
+                // it, for a service that is failed right now.
+                Intent::RestartService { .. } => unreachable!(),
             }
         }
         all
@@ -461,6 +471,12 @@ mod tests {
             assert_eq!(required, keys(&encoded));
             assert_eq!(v["additionalProperties"], false);
         }
+        assert!(
+            !variants
+                .iter()
+                .any(|v| v["properties"]["intent"]["const"] == "restart_service"),
+            "restarting services is only a health check fix"
+        );
     }
 
     fn response(action: Value) -> Value {

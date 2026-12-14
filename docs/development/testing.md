@@ -67,6 +67,12 @@ copy-on-write overlay) and checks:
      `/etc/xdg`. Only Plasma's own per-user `~/.config/kdedefaults` (which
      startplasma prepends, filled from the active look-and-feel) may come
      first; otherwise the marker says `after-<first entry>`.
+   - **checkup** — same marker: `checkup=ok` when the assistant, asked
+     "What's wrong with my computer?" over the session bus like the Ask bar
+     asks, answered with the health check (`system.health`). `checkup_findings=`
+     lists the ids of what the check found on the VM (or `none`) and areas it
+     could not check as `skipped-AREA`; they are reported, not judged, since a
+     busy VM may legitimately be low on memory.
    - **askbar** — the Ask bar's shortcut, end to end (ADR-008). `MADOS_APPS`
      carries `ask_shortcut=meta+space` when kglobalaccel reports Meta+Space
      for `org.mados.Ask.desktop`. The smoke test then presses Meta+Space on
@@ -92,7 +98,7 @@ harness):
 MADOS_BOOT_OK version=0.1.0-dev build=<id> kernel=<release> selinux=enforcing labels=ok state=running failed=none greenboot=green grub=ok
 MADOS_SESSION_OK type=wayland class=user desktop=KDE user=mados
 MADOS_SESSION_NONE reason=timeout
-MADOS_APPS terminal=ok files=ok browser=ok settings=ok audio=ok daemon=ok bootc=ok assistant=ok first_run=running kde_welcome=absent defaults=ok sound=ok ask_shortcut=meta+space
+MADOS_APPS terminal=ok files=ok browser=ok settings=ok audio=ok daemon=ok bootc=ok assistant=ok first_run=running kde_welcome=absent defaults=ok sound=ok ask_shortcut=meta+space checkup=ok checkup_findings=none
 MADOS_APPS_NONE reason=timeout
 MADOS_ASK opened=ok seconds=0.6
 MADOS_ASK_NONE reason=timeout

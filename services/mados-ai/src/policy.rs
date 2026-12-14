@@ -43,6 +43,8 @@ pub fn capability(intent: &Intent) -> Capability {
         Intent::SystemInfo => ("system.info", ReadOnly, true),
         Intent::BatteryStatus => ("power.battery", ReadOnly, true),
         Intent::DiagnosePerformance => ("system.diagnose", ReadOnly, true),
+        // Reads only; the fixes it offers are separate intents with their own rows.
+        Intent::HealthCheck => ("system.health", ReadOnly, true),
         Intent::NetworkStatus => ("network.status", ReadOnly, true),
         Intent::BluetoothStatus => ("bluetooth.status", ReadOnly, true),
         Intent::PowerOff => ("power.off", Privileged, true),
@@ -56,6 +58,9 @@ pub fn capability(intent: &Intent) -> Capability {
         Intent::CheckUpdates => ("updates.check", ReadOnly, true),
         // Admin authentication again in mados-daemon (polkit updates.apply).
         Intent::InstallUpdate => ("updates.install", Privileged, true),
+        // Confirmation, then systemd's own polkit check (administrator for
+        // system services); only currently failed units.
+        Intent::RestartService { .. } => ("system.service.restart", Privileged, true),
         Intent::ConnectDevice { .. } => ("bluetooth.connect", Settings, true),
         Intent::DisconnectDevice { .. } => ("bluetooth.disconnect", Settings, true),
         // Shows a window and changes nothing, like the user clicking the
@@ -93,6 +98,14 @@ mod tests {
         assert_eq!(decide(&Intent::RunCommand { command: "ls".into() }), Decision::Deny);
         assert_eq!(decide(&Intent::InstallUpdate), Decision::Confirm);
         assert_eq!(decide(&Intent::NetworkStatus), Decision::Execute);
+        assert_eq!(decide(&Intent::HealthCheck), Decision::Execute);
+        assert_eq!(
+            decide(&Intent::RestartService {
+                unit: "cups.service".into(),
+                user: false
+            }),
+            Decision::Confirm
+        );
         assert_eq!(decide(&Intent::ConnectDevice { name: "x".into() }), Decision::Confirm);
         assert_eq!(
             decide(&Intent::DisconnectDevice { name: "x".into() }),
@@ -112,8 +125,13 @@ mod tests {
             Intent::SystemInfo,
             Intent::BatteryStatus,
             Intent::DiagnosePerformance,
+            Intent::HealthCheck,
             Intent::NetworkStatus,
             Intent::BluetoothStatus,
+            Intent::RestartService {
+                unit: "x.service".into(),
+                user: true,
+            },
             Intent::PowerOff,
             Intent::Reboot,
             Intent::SetWifi { enabled: true },

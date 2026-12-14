@@ -7,6 +7,7 @@
 mod bg;
 mod bluetooth;
 mod brain;
+mod health;
 mod pages;
 mod sound;
 mod widgets;
@@ -47,6 +48,11 @@ fn css(product: &Product) -> String {
         button.suggested-action {{ background: {accent}; color: white; }}
         button.suggested-action:disabled {{ opacity: 0.45; }}
         levelbar block.filled {{ background-color: {accent}; }}
+        .health-headline {{ font-size: 1.3em; font-weight: 700; }}
+        .sev-problem {{ color: #e01b24; }}
+        .sev-warning {{ color: #c88800; }}
+        .sev-info {{ color: {accent}; }}
+        .sev-ok {{ color: #26a269; }}
         "#,
         accent = product.branding.accent
     )
@@ -86,6 +92,7 @@ fn build(app: &gtk::Application) -> gtk::Stack {
     };
     // Order follows docs/architecture/overview.md (Settings categories).
     add("about", "About", pages::about(&product));
+    add("health", "Health check", health::page());
     add("network", "Network & Wi-Fi", pages::network());
     add("bluetooth", "Bluetooth", bluetooth::page());
     add("display", "Display", pages::display());
@@ -123,7 +130,7 @@ fn main() -> glib::ExitCode {
         glib::Char::from(b'\0'),
         glib::OptionFlags::NONE,
         glib::OptionArg::String,
-        "Show this page (about, network, bluetooth, display, sound, …)",
+        "Show this page (about, health, network, bluetooth, display, sound, …)",
         Some("NAME"),
     );
     app.add_main_option(

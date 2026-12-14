@@ -28,6 +28,9 @@ Boots an image in QEMU (UEFI) and checks, in order:
                 answer on the real system and session buses
      store      MADOS_APPS store=ok flathub=ok: the app store (Discover)
                 started and Flathub is a system Flatpak remote (ADR-007)
+     checkup    MADOS_APPS checkup=ok: the assistant answered "What's wrong
+                with my computer?" with the health check; its finding ids are
+                reported (checkup_findings=…) for humans, not judged
      askbar     MADOS_APPS ask_shortcut=meta+space, then Meta+Space pressed on
                 the VM's keyboard (QMP send-key) opens the Ask bar: MADOS_ASK
                 opened=ok (ADR-008); screenshot ask-bar.png
@@ -332,6 +335,12 @@ def run(ns: argparse.Namespace) -> int:
                 # Like apps: "running" = started but no D-Bus name yet.
                 ok = store["store"] in ("ok", "running") and store["flathub"] == "ok"
                 report.add("store", "pass" if ok else "fail", " ".join(f"{k}={v}" for k, v in store.items()))
+            checkup = res.get("checkup")
+            if checkup is None:
+                report.add("checkup", "skip", "image predates the health check page")
+            else:
+                findings = res.get("checkup_findings", "?")
+                report.add("checkup", "pass" if checkup == "ok" else "fail", f"checkup={checkup} findings={findings}")
             shortcut = res.get("ask_shortcut")
             if shortcut is None:
                 report.add("askbar", "skip", "image predates the Ask bar check")
@@ -346,6 +355,7 @@ def run(ns: argparse.Namespace) -> int:
             report.add("defaults", "skip", why)
             report.add("services", "skip", why)
             report.add("store", "skip", why)
+            report.add("checkup", "skip", why)
             report.add("askbar", "skip", why)
 
         # 4. network via guest agent

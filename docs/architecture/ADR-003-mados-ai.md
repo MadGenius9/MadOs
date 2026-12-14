@@ -48,6 +48,8 @@ system APIs over D-Bus: org.mados.System1 (polkit), NetworkManager, BlueZ, login
 | system.info | SystemInfo | read-only | mados-core |
 | power.battery | BatteryStatus | read-only | `/sys/class/power_supply` |
 | system.diagnose | DiagnosePerformance | read-only | `/proc` load, memory, top RSS |
+| system.health | HealthCheck | read-only | `mados_api::health` (disk, memory, processor, battery, network, updates, failed services); each finding's fix is offered as a reply action, see below |
+| system.service.restart | RestartService { unit, user } | privileged | systemd `RestartUnit` on the system or user manager (systemd's polkit `manage-units` for system services); only a `.service` that is failed when it runs |
 | network.status | NetworkStatus | read-only | NetworkManager (radio, connections, connectivity) |
 | bluetooth.status | BluetoothStatus | read-only | BlueZ (adapter power, paired and connected devices) |
 | settings.open | OpenSettings { page } | read-only (shows a window) | `show-page` action of `org.mados.Settings` via `org.freedesktop.Application.ActivateAction`; page from a closed enum; D-Bus activation starts Settings when needed |
@@ -72,6 +74,21 @@ Wi-Fi, Bluetooth, brightness and update actions go through the shared
 `mados_api` clients and `org.mados.System1`; they are tested against mock
 NetworkManager/BlueZ/logind services and a simulated bootc on private buses,
 and are **unverified on real hardware**.
+
+### Health check fixes (reply actions)
+
+"What's wrong with my computer?" answers with the findings of
+`mados_api::health` in plain English. A finding may carry a `Fix`, a closed
+enum in `mados_api::health` (open a Settings page, turn Wi-Fi on, restart to
+finish an update, start a failed service again). The assistant maps each fix
+onto an existing intent (`OpenSettings`, `SetWifi`, `Reboot`,
+`RestartService`), runs it through the normal policy, and holds it as a
+pending request of the caller. The reply lists them in `actions` (label,
+request id, and the question to ask first, absent only for read-only ones).
+A client runs one with `Confirm(request_id)` after asking that question, so
+a fix is confirmed exactly like a typed request: bound to the caller, single
+use, expiring after 2 minutes. `actions` is omitted when empty, so older
+clients see the same replies as before.
 
 ## Providers
 
