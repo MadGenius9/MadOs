@@ -324,11 +324,11 @@ fn check_sound() -> String {
 }
 
 /// Names the keys kglobalaccel reports for a shortcut (`a(ai)`: key
-/// sequences of Qt key codes). A sequence has up to four keys, and
-/// kglobalaccel fills the unused ones with 0 (`[Meta+Space, 0, 0, 0]`).
+/// sequences of Qt key codes, padded with zeros to four keys; CI run #70
+/// reported Meta+Space as `[0x10000020, 0, 0, 0]`).
 pub fn shortcut_name(keys: &[(Vec<i32>,)]) -> String {
-    let used = |seq: &Vec<i32>| -> Vec<i32> { seq.iter().copied().filter(|k| *k != 0).collect() };
-    match keys.iter().map(|(seq,)| used(seq)).find(|seq| !seq.is_empty()) {
+    let trimmed = |seq: &[i32]| -> Vec<i32> { seq.iter().copied().take_while(|k| *k != 0).collect() };
+    match keys.iter().map(|(seq,)| trimmed(seq)).find(|seq| !seq.is_empty()) {
         None => "none".into(),
         Some(seq) if seq.as_slice() == [QT_META_SPACE] => "meta+space".into(),
         Some(seq) => format!(
@@ -778,12 +778,12 @@ mod tests {
     #[test]
     fn names_shortcut_keys() {
         assert_eq!(shortcut_name(&[(vec![QT_META_SPACE],)]), "meta+space");
+        // As kglobalaccel sends it: QKeySequence padded to four keys.
+        assert_eq!(shortcut_name(&[(vec![QT_META_SPACE, 0, 0, 0],)]), "meta+space");
+        assert_eq!(shortcut_name(&[(vec![0, 0, 0, 0],)]), "none");
         assert_eq!(shortcut_name(&[(vec![],), (vec![QT_META_SPACE],)]), "meta+space");
         assert_eq!(shortcut_name(&[]), "none");
         assert_eq!(shortcut_name(&[(vec![],)]), "none");
-        // As kglobalaccel answers in a VM (CI): unused keys are 0.
-        assert_eq!(shortcut_name(&[(vec![QT_META_SPACE, 0, 0, 0],)]), "meta+space");
-        assert_eq!(shortcut_name(&[(vec![0, 0, 0, 0],)]), "none");
         // Alt+Space (KRunner's default) is not ours.
         assert_eq!(shortcut_name(&[(vec![0x0800_0020],)]), "keys-8000020");
     }
@@ -799,7 +799,7 @@ mod tests {
             if action.first().map(String::as_str) == Some("org.mados.Ask.desktop")
                 && action.get(1).map(String::as_str) == Some("_launch")
             {
-                vec![(vec![QT_META_SPACE],)]
+                vec![(vec![QT_META_SPACE, 0, 0, 0],)]
             } else {
                 vec![]
             }
