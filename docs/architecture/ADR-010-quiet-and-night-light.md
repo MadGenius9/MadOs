@@ -2,9 +2,10 @@
 
 - **Status:** Accepted; implemented. Verified with unit tests, against mock
   KWin Night Light and Plasma notification services on a private session
-  bus, and headless (GTK Broadway) in Settings and the Ask bar. In a real
-  Plasma session: **unverified** until the CI VM run (the smoke test's
-  `quiet` step).
+  bus, headless (GTK Broadway) in Settings and the Ask bar, and **in a VM**
+  (CI image job on PR 18, smoke step `quiet`: `dnd=ok night_light=ok`; the
+  real Plasma and KWin reloaded on KConfig's change signal, and KWin
+  reported Night Light available on the VM's virtio display).
 - **Date:** 2026-12-14
 
 ## Context
