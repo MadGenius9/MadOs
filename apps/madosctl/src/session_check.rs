@@ -12,6 +12,11 @@
 //! `madosctl boot-report` (system service) relays to the serial console as a
 //! `MADOS_APPS` marker for the VM smoke test.
 //!
+//! It also asks the assistant to turn Do Not Disturb and Night Light on and
+//! off (confirming, as a user would) and checks that Plasma's notification
+//! server and KWin really apply each change at once, then puts the user's
+//! settings back.
+//!
 //! Then it checks the Ask bar's global shortcut end to end: the smoke test
 //! presses Meta+Space on the VM's virtual keyboard once it sees `MADOS_APPS`,
 //! and this check waits for the bar (`org.mados.Ask`) to claim its bus name.
@@ -141,6 +146,15 @@ pub struct Report {
     /// it could not check as `skipped-AREA`.
     #[serde(default)]
     pub checkup_findings: String,
+    /// Do Not Disturb through the assistant reached Plasma (its notification
+    /// server's `Inhibited` went on and off): "ok", or the step that failed.
+    #[serde(default)]
+    pub dnd: String,
+    /// Night Light through the assistant reached KWin (`enabled`, always-on
+    /// mode, then off): "ok", or the step that failed; `-nocolour` is added
+    /// when the display can't change colours (a VM's virtual GPU may not).
+    #[serde(default)]
+    pub night_light: String,
 }
 
 /// Result of the Ask bar key-press check.
@@ -180,6 +194,8 @@ impl Report {
             ("ask_shortcut", &self.ask_shortcut),
             ("checkup", &self.checkup),
             ("checkup_findings", &self.checkup_findings),
+            ("dnd", &self.dnd),
+            ("night_light", &self.night_light),
         ] {
             if !v.is_empty() {
                 parts.push(format!("{k}={v}"));
@@ -453,6 +469,119 @@ fn check_health() -> (String, String) {
     (health, finding_ids(&report))
 }
 
+/// Asks the assistant `text` and confirms its question on the same
+/// connection, as the Ask bar does. `Err` names the step that went wrong.
+fn ask_and_confirm(conn: &zbus::blocking::Connection, text: &str) -> Result<(), String> {
+    let p = mados_api::AssistantProxyBlocking::new(conn).map_err(|e| format!("error-{}", token(&e.to_string())))?;
+    let parse = |r: zbus::Result<String>| -> Result<mados_api::AssistantReply, String> {
+        let json = r.map_err(|e| format!("error-{}", token(&e.to_string())))?;
+        serde_json::from_str(&json).map_err(|e| format!("error-{}", token(&e.to_string())))
+    };
+    let asked = parse(p.ask(text))?;
+    let id = match (asked.status, asked.request_id) {
+        (mados_api::ReplyStatus::NeedsConfirmation, Some(id)) => id,
+        (st, _) => return Err(format!("ask-{}", token(&format!("{st:?}")))),
+    };
+    match parse(p.confirm(&id))?.status {
+        mados_api::ReplyStatus::Done => Ok(()),
+        st => Err(format!("confirm-{}", token(&format!("{st:?}")))),
+    }
+}
+
+/// Polls `read` until it returns `want` (the desktop applies a change a
+/// moment after the signal).
+fn wait_until<T: PartialEq>(want: T, mut read: impl FnMut() -> Option<T>, timeout: Duration) -> bool {
+    let start = Instant::now();
+    loop {
+        if read().as_ref() == Some(&want) {
+            return true;
+        }
+        if start.elapsed() > timeout {
+            return false;
+        }
+        std::thread::sleep(Duration::from_millis(250));
+    }
+}
+
+/// Do Not Disturb on and off through the assistant; Plasma must follow.
+fn check_dnd(conn: &zbus::blocking::Connection) -> String {
+    use mados_api::dnd;
+    let Some(rc) = dnd::config_path() else {
+        return "no-config-dir".into();
+    };
+    let before = std::fs::read(&rc).ok();
+    let quiet = || zbus::block_on(dnd::shell_quiet(conn.inner()));
+    let result = (|| -> Result<(), String> {
+        if quiet().is_none() {
+            return Err("no-notification-server".into());
+        }
+        ask_and_confirm(conn, "Turn on do not disturb for 10 minutes")?;
+        if !wait_until(true, quiet, Duration::from_secs(15)) {
+            return Err("on-not-applied".into());
+        }
+        ask_and_confirm(conn, "Turn off do not disturb")?;
+        if !wait_until(false, quiet, Duration::from_secs(15)) {
+            return Err("off-not-applied".into());
+        }
+        Ok(())
+    })();
+    restore(&rc, before);
+    let _ = zbus::block_on(dnd::apply(conn.inner()));
+    result.map(|()| "ok".to_string()).unwrap_or_else(|e| e)
+}
+
+/// Night Light always on, then off, through the assistant; KWin must follow.
+fn check_night_light(conn: &zbus::blocking::Connection) -> String {
+    use mados_api::night_light;
+    let Some(rc) = night_light::config_path() else {
+        return "no-config-dir".into();
+    };
+    let before = std::fs::read(&rc).ok();
+    let live = || zbus::block_on(night_light::live(conn.inner())).ok().flatten();
+    // KWin's mode property: 0 = always on.
+    let on_always = || live().map(|l| l.enabled && night_light_mode(conn) == Some(0));
+    let result = (|| -> Result<bool, String> {
+        let Some(first) = live() else {
+            return Err("no-kwin".into());
+        };
+        ask_and_confirm(conn, "Turn on night light")?;
+        if !wait_until(true, on_always, Duration::from_secs(15)) {
+            return Err("on-not-applied".into());
+        }
+        ask_and_confirm(conn, "Turn off night light")?;
+        if !wait_until(false, || live().map(|l| l.enabled), Duration::from_secs(15)) {
+            return Err("off-not-applied".into());
+        }
+        Ok(first.available)
+    })();
+    restore(&rc, before);
+    let _ = zbus::block_on(night_light::apply(conn.inner()));
+    match result {
+        Ok(true) => "ok".into(),
+        Ok(false) => "ok-nocolour".into(),
+        Err(e) => e,
+    }
+}
+
+fn night_light_mode(conn: &zbus::blocking::Connection) -> Option<u32> {
+    let p = zbus::blocking::Proxy::new(
+        conn,
+        "org.kde.KWin.NightLight",
+        "/org/kde/KWin/NightLight",
+        "org.kde.KWin.NightLight",
+    )
+    .ok()?;
+    p.get_property("mode").ok()
+}
+
+/// Puts a settings file back as it was (removed if it did not exist).
+fn restore(path: &Path, before: Option<Vec<u8>>) {
+    let _ = match before {
+        Some(bytes) => std::fs::write(path, bytes),
+        None => std::fs::remove_file(path),
+    };
+}
+
 /// `disk-low:/var,service-failed:x.service,skipped-battery`, or `none`.
 pub fn finding_ids(r: &mados_api::health::HealthReport) -> String {
     let clean = |s: &str| -> String {
@@ -614,6 +743,8 @@ pub fn run(args: &[&str]) -> i32 {
     // /proc/self belongs to this process's user.
     let uid = std::fs::metadata("/proc/self").map(|m| m.uid()).unwrap_or(u32::MAX);
     let (checkup, checkup_findings) = check_health();
+    let dnd = check_dnd(&conn);
+    let night_light = check_night_light(&conn);
     let report = Report {
         schema: REPORT_SCHEMA,
         apps: results,
@@ -630,10 +761,12 @@ pub fn run(args: &[&str]) -> i32 {
         ask_shortcut: check_ask_shortcut(&conn),
         checkup,
         checkup_findings,
+        dnd,
+        night_light,
     };
     println!(
         "audio: {} daemon: {} bootc: {} assistant: {} first_run: {} kde_welcome: {} defaults: {} flathub: {} sound: {} \
-         ask_shortcut: {} checkup: {} findings: {}",
+         ask_shortcut: {} checkup: {} findings: {} dnd: {} night_light: {}",
         report.audio,
         report.daemon,
         report.bootc,
@@ -645,7 +778,9 @@ pub fn run(args: &[&str]) -> i32 {
         report.sound,
         report.ask_shortcut,
         report.checkup,
-        report.checkup_findings
+        report.checkup_findings,
+        report.dnd,
+        report.night_light
     );
     for mut c in children {
         let _ = c.kill();
@@ -919,11 +1054,14 @@ mod tests {
             ask_shortcut: "meta+space".into(),
             checkup: "ok".into(),
             checkup_findings: "none".into(),
+            dnd: "ok".into(),
+            night_light: "ok-nocolour".into(),
         };
         assert_eq!(
             r.marker(),
             "terminal=ok browser=running audio=ok daemon=ok bootc=ok first_run=running kde_welcome=absent defaults=ok \
-             store=ok flathub=ok sound=ok ask_shortcut=meta+space checkup=ok checkup_findings=none"
+             store=ok flathub=ok sound=ok ask_shortcut=meta+space checkup=ok checkup_findings=none \
+             dnd=ok night_light=ok-nocolour"
         );
         let hr = mados_api::health::HealthReport {
             schema: 1,

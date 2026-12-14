@@ -31,6 +31,11 @@ Boots an image in QEMU (UEFI) and checks, in order:
      checkup    MADOS_APPS checkup=ok: the assistant answered "What's wrong
                 with my computer?" with the health check; its finding ids are
                 reported (checkup_findings=…) for humans, not judged
+     quiet      MADOS_APPS dnd=ok night_light=ok: the assistant turned Do Not
+                Disturb and Night Light on and off (confirmed) and Plasma's
+                notification server and KWin applied each change at once;
+                night_light=ok-nocolour when the virtual display can't change
+                colours (still a pass: KWin took the setting)
      askbar     MADOS_APPS ask_shortcut=meta+space, then Meta+Space pressed on
                 the VM's keyboard (QMP send-key) opens the Ask bar: MADOS_ASK
                 opened=ok (ADR-008); screenshot ask-bar.png
@@ -341,6 +346,12 @@ def run(ns: argparse.Namespace) -> int:
             else:
                 findings = res.get("checkup_findings", "?")
                 report.add("checkup", "pass" if checkup == "ok" else "fail", f"checkup={checkup} findings={findings}")
+            quiet = {k: res.get(k) for k in ("dnd", "night_light")}
+            if all(v is None for v in quiet.values()):
+                report.add("quiet", "skip", "image predates the Do Not Disturb and Night Light check")
+            else:
+                ok = quiet["dnd"] == "ok" and quiet["night_light"] in ("ok", "ok-nocolour")
+                report.add("quiet", "pass" if ok else "fail", " ".join(f"{k}={v}" for k, v in quiet.items()))
             shortcut = res.get("ask_shortcut")
             if shortcut is None:
                 report.add("askbar", "skip", "image predates the Ask bar check")
@@ -356,6 +367,7 @@ def run(ns: argparse.Namespace) -> int:
             report.add("services", "skip", why)
             report.add("store", "skip", why)
             report.add("checkup", "skip", why)
+            report.add("quiet", "skip", why)
             report.add("askbar", "skip", why)
 
         # 4. network via guest agent

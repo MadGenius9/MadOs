@@ -274,18 +274,20 @@ fn degraded_reason(reason: &str) -> String {
     }
 }
 
-fn section(content: &gtk::Box, title: &str) {
-    content.append(
-        &gtk::Label::builder()
-            .label(title)
-            .xalign(0.0)
-            .css_classes(["heading"])
-            .margin_top(8)
-            .build(),
-    );
+pub(crate) fn section_label(title: &str) -> gtk::Label {
+    gtk::Label::builder()
+        .label(title)
+        .xalign(0.0)
+        .css_classes(["heading"])
+        .margin_top(8)
+        .build()
 }
 
-fn card() -> gtk::Box {
+fn section(content: &gtk::Box, title: &str) {
+    content.append(&section_label(title));
+}
+
+pub(crate) fn card() -> gtk::Box {
     gtk::Box::builder()
         .orientation(gtk::Orientation::Vertical)
         .spacing(8)
@@ -1592,6 +1594,8 @@ pub fn display() -> gtk::Widget {
     card.append(&scale);
     card.append(&note);
     content.append(&card);
+
+    crate::night_light::section(&content);
 
     content.append(
         &gtk::Label::builder()

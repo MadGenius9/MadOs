@@ -309,6 +309,39 @@ pub fn intent_schema() -> Value {
             "Mute or unmute the sound.",
             &[("muted", json!({"type": "boolean", "description": "true to mute"}))],
         ),
+        variant(
+            "do_not_disturb_status",
+            "Whether Do Not Disturb is on and until when; why notifications don't show up.",
+            &[],
+        ),
+        variant(
+            "set_do_not_disturb",
+            "Turn Do Not Disturb on (notifications stop popping up and making sounds) or off. Also for muting, silencing or pausing notifications.",
+            &[
+                on("Do Not Disturb"),
+                (
+                    "minutes",
+                    json!({"type": "integer", "description": format!("how long it stays on, in minutes, 1 to {}; 0 = until the user turns it off; always 0 when turning it off", mados_api::dnd::MAX_MINUTES)}),
+                ),
+            ],
+        ),
+        variant(
+            "night_light_status",
+            "Whether Night Light (warmer screen colours at night) is on, and when it changes.",
+            &[],
+        ),
+        variant(
+            "set_night_light",
+            "Turn Night Light on or off: warmer screen colours that are easier on the eyes at night, a blue light filter.",
+            &[(
+                "mode",
+                json!({
+                    "type": "string",
+                    "enum": ["off", "schedule", "always_on"],
+                    "description": "off; schedule = from sunset to sunrise; always_on = on now and all the time (use this for a plain \"turn it on\")",
+                }),
+            )],
+        ),
         variant("check_updates", "Check whether a system update is available.", &[]),
         variant("install_update", "Download and install the system update.", &[]),
         variant(
@@ -323,7 +356,7 @@ pub fn intent_schema() -> Value {
         ),
         variant(
             "open_settings",
-            "Open a page of the Settings app. Also for things done there: joining a Wi-Fi network, pairing a new device, changing the default speaker.",
+            "Open a page of the Settings app. Also for things done there: joining a Wi-Fi network, pairing a new device, changing the default speaker, making Night Light warmer or cooler.",
             &[("page", json!({"type": "string", "enum": pages}))],
         ),
         variant(
@@ -387,6 +420,15 @@ mod tests {
             Intent::SetBrightness { percent: 40 },
             Intent::SetVolume { percent: 30 },
             Intent::SetMuted { muted: true },
+            Intent::DoNotDisturbStatus,
+            Intent::SetDoNotDisturb {
+                enabled: true,
+                minutes: 60,
+            },
+            Intent::NightLightStatus,
+            Intent::SetNightLight {
+                mode: crate::intent::NightLightMode::Schedule,
+            },
             Intent::CheckUpdates,
             Intent::InstallUpdate,
             Intent::ConnectDevice {
@@ -420,6 +462,10 @@ mod tests {
                 | Intent::SetBrightness { .. }
                 | Intent::SetVolume { .. }
                 | Intent::SetMuted { .. }
+                | Intent::DoNotDisturbStatus
+                | Intent::SetDoNotDisturb { .. }
+                | Intent::NightLightStatus
+                | Intent::SetNightLight { .. }
                 | Intent::CheckUpdates
                 | Intent::InstallUpdate
                 | Intent::ConnectDevice { .. }
@@ -471,6 +517,19 @@ mod tests {
             assert_eq!(required, keys(&encoded));
             assert_eq!(v["additionalProperties"], false);
         }
+        let modes: Vec<Value> = crate::intent::NightLightMode::ALL
+            .iter()
+            .map(|m| serde_json::to_value(m).unwrap())
+            .collect();
+        let nl = variants
+            .iter()
+            .find(|v| v["properties"]["intent"]["const"] == "set_night_light")
+            .unwrap();
+        assert_eq!(
+            nl["properties"]["mode"]["enum"],
+            Value::Array(modes),
+            "the modes the intent accepts"
+        );
         assert!(
             !variants
                 .iter()

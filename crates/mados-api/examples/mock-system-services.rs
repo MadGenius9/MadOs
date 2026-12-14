@@ -1,5 +1,6 @@
 //! Serves mock NetworkManager, BlueZ, AccountsService, logind, UPower,
-//! power profiles, systemd and PowerDevil on the bus
+//! power profiles, systemd, PowerDevil, KWin Night Light and Plasma's
+//! notification server on the bus
 //! in $DBUS_SYSTEM_BUS_ADDRESS, for developing Settings without a full system:
 //!
 //!   addr=$(dbus-daemon --session --print-address=1 --fork)
@@ -11,6 +12,9 @@
 //! MOCK_FAILED_UNITS=cups.service=CUPS Scheduler,… makes systemd report
 //! failed units (Health check); restarting one clears it unless its name
 //! contains "broken".
+//! MOCK_NIGHT_LIGHT_UNAVAILABLE=1 serves a display that can't change colours
+//! (a VM). The mock KWin and Plasma read Night Light and Do Not Disturb from
+//! $XDG_CONFIG_HOME (or ~/.config) when the settings change signal arrives.
 
 #[path = "../tests/common/mod.rs"]
 mod common;
@@ -27,6 +31,9 @@ fn main() {
         // PowerDevil lives on the session bus; set DBUS_SESSION_BUS_ADDRESS
         // to the same private bus for Settings to reach it.
         let _power = common::mock_power::serve(&address, battery, deny).await;
+        let config_dir = mados_api::kconfig::user_config("").expect("HOME or XDG_CONFIG_HOME");
+        let colours = std::env::var_os("MOCK_NIGHT_LIGHT_UNAVAILABLE").is_none();
+        let _kde = common::mock_kde::serve(&address, config_dir, colours).await;
         eprintln!("mock system services serving on {address}");
         std::future::pending::<()>().await;
     });

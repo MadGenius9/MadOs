@@ -53,6 +53,7 @@ are **not** presented as MadOS technology.
 | Browser | Firefox | Mozilla/Fedora | used as-is in 0.1 |
 | Apps | Flatpak, Flathub, KDE Discover | Flathub/KDE | Flathub on by default; Discover is the app store ([ADR-007](ADR-007-app-store.md)) |
 | Security | SELinux (enforcing) | Fedora | kept enabled |
+| Notifications, Night Light | Plasma notification server, KWin Night Light | KDE | Do Not Disturb and Night Light settings written in KDE's own config keys, applied live with KConfig's change signal ([ADR-010](ADR-010-quiet-and-night-light.md)) |
 | Keyring | KWallet / ksecretd (freedesktop Secret Service) | KDE | stores the assistant's API key (ADR-009) |
 | Language model (opt-in) | Claude, Anthropic Messages API | Anthropic (online) | interprets requests when the user turns the AI brain on (ADR-009) |
 
@@ -148,6 +149,7 @@ service's own D-Bus API is used directly, which already enforces polkit):
 | Power, reboot, shutdown | **org.mados.System1** → logind | done |
 | Battery, power mode, idle timeouts | UPower, power-profiles API (tuned-ppd), PowerDevil | **done**: `mados_api::power` reads the battery from UPower, switches profiles through the power-profiles API (its polkit action `org.freedesktop.UPower.PowerProfiles.switch-profile`, allowed for the active session), and writes the user's own PowerDevil idle timeouts (`~/.config/powerdevilrc`, the keys KDE's power module writes) before asking PowerDevil to reload over the session bus; no privileges involved |
 | Updates | **org.mados.System1** → bootc | **done**: status, check, stage, rollback (progress reporting later) |
+| Do Not Disturb, Night Light | Plasma notification server (`plasmanotifyrc`), KWin (`kwinrc` `[NightColor]`, `org.kde.KWin.NightLight`) | **done**: `mados_api::dnd` and `mados_api::night_light`, shared by Settings and mados-ai, write the user's own KDE keys and send KConfig's `ConfigChanged` so Plasma and KWin reload live; live state from `Inhibited` and KWin's Night Light properties; no privileges involved ([ADR-010](ADR-010-quiet-and-night-light.md)) |
 | Storage info | mados-core (unprivileged statvfs) | done |
 | Health check | `mados_api::health`, reading the owners above plus systemd's failed units (system and user managers) | **done**: shared by Settings → Health check and mados-ai; the only change it makes itself is systemd `RestartUnit` of a unit that is failed right now, authorized by systemd (polkit `org.freedesktop.systemd1.manage-units` for system services, none for the user's own) |
 | System info | mados-core / org.mados.System1 | done |
@@ -169,7 +171,7 @@ versioned API migration.
 ## Settings
 
 Categories (sidebar order): About, Health check, Network & Wi-Fi, Bluetooth, Display,
-Sound, Power, Storage, Users, Applications, Updates, Assistant, Privacy.
+Sound, Notifications, Power, Storage, Users, Applications, Updates, Assistant, Privacy.
 
 Implemented with real data/actions in 0.1: **About**, **Health check**
 (`mados_api::health`, shared with the assistant: low disk space on writable
@@ -189,8 +191,11 @@ hidden and enterprise networks still delegated to KDE),
 and forget; searching for nearby devices and pairing with PIN code, passkey,
 code confirmation and type-on-keyboard prompts; paired devices are trusted so
 they reconnect; advanced options still delegated to KDE), **Display** (connected outputs and preferred
-modes from sysfs; backlight slider through logind `SetBrightness`; modes and
-arrangement still delegated to KDE), **Sound** (choose the output and input device, volume and mute
+modes from sysfs; backlight slider through logind `SetBrightness`; Night Light off, sunset to
+sunrise or always on, with a warmth slider previewed live by KWin, ADR-010; modes and
+arrangement still delegated to KDE), **Notifications** (Do Not Disturb on or
+off, for how long, and turning on automatically for full-screen apps and
+screen sharing, ADR-010; per-app rules still delegated to KDE), **Sound** (choose the output and input device, volume and mute
 of each device via `mados-audio`, updated live as devices come and go;
 profiles and per-app volume still delegated to KDE),
 **Users** (read-only list from AccountsService with administrator/standard
@@ -236,3 +241,4 @@ target rather than from screenshots. See [testing.md](../development/testing.md)
 - [ADR-007](ADR-007-app-store.md) — App store: KDE Discover with Flathub on by default
 - [ADR-008](ADR-008-ask-bar.md) — Ask bar on Meta+Space (KDE global shortcut, assistant over D-Bus)
 - [ADR-009](ADR-009-ai-brain.md) — Opt-in AI brain: Claude interprets requests, user's own API key in the keyring, offline fallback
+- [ADR-010](ADR-010-quiet-and-night-light.md) — Do Not Disturb and Night Light through KDE's own settings and change signal

@@ -8,6 +8,8 @@ mod bg;
 mod bluetooth;
 mod brain;
 mod health;
+mod night_light;
+mod notifications;
 mod pages;
 mod sound;
 mod widgets;
@@ -47,6 +49,7 @@ fn css(product: &Product) -> String {
         stacksidebar row:selected {{ background-color: {accent}; color: white; }}
         button.suggested-action {{ background: {accent}; color: white; }}
         button.suggested-action:disabled {{ opacity: 0.45; }}
+        .linked > button.toggle:checked {{ background: {accent}; color: white; }}
         levelbar block.filled {{ background-color: {accent}; }}
         .health-headline {{ font-size: 1.3em; font-weight: 700; }}
         .sev-problem {{ color: #e01b24; }}
@@ -97,6 +100,7 @@ fn build(app: &gtk::Application) -> gtk::Stack {
     add("bluetooth", "Bluetooth", bluetooth::page());
     add("display", "Display", pages::display());
     add("sound", "Sound", sound::page());
+    add("notifications", "Notifications", notifications::page());
     add("power", "Power", pages::power());
     add("storage", "Storage", pages::storage());
     add("users", "Users", pages::users());
@@ -130,7 +134,7 @@ fn main() -> glib::ExitCode {
         glib::Char::from(b'\0'),
         glib::OptionFlags::NONE,
         glib::OptionArg::String,
-        "Show this page (about, health, network, bluetooth, display, sound, …)",
+        "Show this page (about, health, network, bluetooth, display, sound, notifications, …)",
         Some("NAME"),
     );
     app.add_main_option(

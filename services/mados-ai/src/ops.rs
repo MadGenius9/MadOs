@@ -11,10 +11,15 @@
 //!   Settings pages → org.mados.Settings `show-page` action (session bus)
 //!   health check → `mados_api::health` (read-only); restarting a failed
 //!                service → systemd `RestartUnit` (its polkit for system units)
+//!   Do Not Disturb → the user's Plasma notification setting
+//!                (`mados_api::dnd`), applied live through KConfig's signal
+//!   Night Light → the user's KWin setting (`mados_api::night_light`)
 
-use crate::intent::SettingsPage;
+use crate::intent::{NightLightMode, SettingsPage};
 use mados_api::bluetooth::{self, DeviceMatch};
 use mados_api::health::{self, HealthReport};
+use mados_api::night_light;
+use mados_api::{dnd, kconfig};
 use mados_core::sysinfo::{self, format_bytes, SessionEnv};
 use std::collections::HashMap;
 use std::future::Future;
@@ -50,6 +55,11 @@ pub trait SystemOps: Send + Sync {
     fn set_muted(&self, muted: bool) -> BoxFuture<'_, OpResult>;
     fn check_updates(&self) -> BoxFuture<'_, OpResult>;
     fn install_update(&self) -> BoxFuture<'_, OpResult>;
+    fn dnd_status(&self) -> BoxFuture<'_, OpResult>;
+    /// `minutes` 0 = until turned off.
+    fn set_dnd(&self, enabled: bool, minutes: u32) -> BoxFuture<'_, OpResult>;
+    fn night_light_status(&self) -> BoxFuture<'_, OpResult>;
+    fn set_night_light(&self, mode: NightLightMode) -> BoxFuture<'_, OpResult>;
 }
 
 /// Live implementation against the running system.
@@ -90,6 +100,11 @@ impl LiveOps {
                 "No paired Bluetooth device matches \"{name}\". Pair it first in Settings → Bluetooth."
             )),
         }
+    }
+
+    /// Path of a KDE settings file of the user (`~/.config/<name>`).
+    fn user_config(name: &str) -> Result<PathBuf, String> {
+        kconfig::user_config(name).ok_or_else(|| "Can't find your settings folder (HOME is not set).".to_string())
     }
 
     fn bus(&self) -> Result<&Connection, String> {
@@ -310,6 +325,82 @@ impl SystemOps for LiveOps {
         })
     }
 
+    fn dnd_status(&self) -> BoxFuture<'_, OpResult> {
+        self.dnd()
+    }
+
+    fn set_dnd(&self, enabled: bool, minutes: u32) -> BoxFuture<'_, OpResult> {
+        Box::pin(async move {
+            let rc = Self::user_config(dnd::CONFIG_FILE)?;
+            let now = kconfig::now();
+            let length = match minutes {
+                0 => dnd::DndLength::UntilTurnedOff,
+                m => dnd::DndLength::Minutes(m),
+            };
+            let until = enabled.then(|| length.end(now));
+            blocking::unblock(move || dnd::set(&rc, until))
+                .await
+                .map_err(|e| format!("Could not save the notification setting: {e}"))?;
+            // Without a session bus the setting applies at the next login.
+            let live = match &self.session_bus {
+                Some(bus) => dnd::apply(bus).await.is_ok(),
+                None => false,
+            };
+            let mut msg = match until {
+                None => "Do Not Disturb is off. Notifications pop up again.".to_string(),
+                Some(_) if minutes == 0 => "Do Not Disturb is on until you turn it off.".to_string(),
+                Some(t) => format!("Do Not Disturb is on until {}.", dnd::when(t, now)),
+            };
+            if !live {
+                msg.push_str(" It takes effect at your next login.");
+            }
+            Ok(msg)
+        })
+    }
+
+    fn night_light_status(&self) -> BoxFuture<'_, OpResult> {
+        Box::pin(async move {
+            let rc = Self::user_config(night_light::CONFIG_FILE)?;
+            let settings = blocking::unblock(move || night_light::settings(&rc)).await;
+            let live = match &self.session_bus {
+                Some(bus) => night_light::live(bus).await.ok().flatten(),
+                None => None,
+            };
+            Ok(night_light::describe(&settings, live.as_ref(), kconfig::now()))
+        })
+    }
+
+    fn set_night_light(&self, mode: NightLightMode) -> BoxFuture<'_, OpResult> {
+        Box::pin(async move {
+            let rc = Self::user_config(night_light::CONFIG_FILE)?;
+            let path = rc.clone();
+            blocking::unblock(move || night_light::set_mode(&path, mode))
+                .await
+                .map_err(|e| format!("Could not save the Night Light setting: {e}"))?;
+            let live = match &self.session_bus {
+                Some(bus) => night_light::apply(bus).await.is_ok(),
+                None => false,
+            };
+            let mut msg = match mode {
+                NightLightMode::Off => "Night Light is off.".to_string(),
+                NightLightMode::AlwaysOn => "Night Light is on.".to_string(),
+                NightLightMode::Schedule => "Night Light is on from sunset to sunrise.".to_string(),
+            };
+            if !live {
+                msg.push_str(" It takes effect at your next login.");
+            } else if mode != NightLightMode::Off {
+                if let Some(bus) = &self.session_bus {
+                    if let Ok(Some(l)) = night_light::live(bus).await {
+                        if !l.available {
+                            msg.push_str(" This display can't change its colours, so you won't see a difference (common in virtual machines).");
+                        }
+                    }
+                }
+            }
+            Ok(msg)
+        })
+    }
+
     fn install_update(&self) -> BoxFuture<'_, OpResult> {
         Box::pin(async move {
             use futures_util::StreamExt;
@@ -330,6 +421,25 @@ impl SystemOps for LiveOps {
                 }
             }
             Err("The system service stopped before the update finished.".into())
+        })
+    }
+}
+
+impl LiveOps {
+    fn dnd(&self) -> BoxFuture<'_, OpResult> {
+        Box::pin(async move {
+            let rc = Self::user_config(dnd::CONFIG_FILE)?;
+            let st = blocking::unblock(move || dnd::status(&rc, kconfig::now())).await;
+            let mut msg = dnd::describe(&st, kconfig::now());
+            // An app (a presentation, a full-screen game) can ask for quiet too.
+            if !st.on {
+                if let Some(bus) = &self.session_bus {
+                    if dnd::shell_quiet(bus).await == Some(true) {
+                        msg = "Notifications are paused right now because an app asked for quiet (for example a presentation or a full-screen game).".into();
+                    }
+                }
+            }
+            Ok(msg)
         })
     }
 }
