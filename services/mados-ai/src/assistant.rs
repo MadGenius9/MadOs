@@ -1,6 +1,6 @@
 //! The assistant pipeline: text → provider → intent → policy → (confirm) → ops.
 
-use crate::intent::{Intent, SettingsPage};
+use crate::intent::{Intent, NightLightMode, SettingsPage};
 use crate::ops::{Power, SystemOps};
 use crate::policy::{self, Decision};
 use crate::provider::Provider;
@@ -74,6 +74,23 @@ pub fn confirmation_prompt(intent: &Intent) -> String {
         Intent::SetVolume { percent } => format!("Set the volume to {percent}%?"),
         Intent::SetMuted { muted: true } => "Mute the sound?".into(),
         Intent::SetMuted { muted: false } => "Unmute the sound?".into(),
+        Intent::SetDoNotDisturb { enabled: false, .. } => "Turn Do Not Disturb off? Notifications will pop up again.".into(),
+        Intent::SetDoNotDisturb { enabled: true, minutes } => {
+            let how_long = match *minutes {
+                0 => "until you turn it off".to_string(),
+                m => {
+                    let now = mados_api::kconfig::now();
+                    let end = mados_api::dnd::DndLength::Minutes(m).end(now);
+                    format!("for {} (until {})", mados_api::dnd::minutes_phrase(m), mados_api::dnd::when(end, now))
+                }
+            };
+            format!("Turn on Do Not Disturb {how_long}? Notifications won't pop up or make sounds; you'll still find them in the notification history.")
+        }
+        Intent::SetNightLight { mode } => match mode {
+            NightLightMode::Off => "Turn Night Light off?".into(),
+            NightLightMode::AlwaysOn => "Turn Night Light on now? The screen gets warmer colours, which are easier on the eyes at night.".into(),
+            NightLightMode::Schedule => "Turn on Night Light from sunset to sunrise? The screen gets warmer colours in the evening.".into(),
+        },
         Intent::ConnectDevice { name } => format!("Connect the Bluetooth device \"{name}\"?"),
         Intent::DisconnectDevice { name } => format!("Disconnect the Bluetooth device \"{name}\"?"),
         Intent::RestartService { unit, user } => Fix::RestartService {
@@ -324,6 +341,10 @@ impl<O: SystemOps> Assistant<O> {
             Intent::SetMuted { muted } => self.ops.set_muted(*muted).await,
             Intent::CheckUpdates => self.ops.check_updates().await,
             Intent::InstallUpdate => self.ops.install_update().await,
+            Intent::DoNotDisturbStatus => self.ops.dnd_status().await,
+            Intent::SetDoNotDisturb { enabled, minutes } => self.ops.set_dnd(*enabled, *minutes).await,
+            Intent::NightLightStatus => self.ops.night_light_status().await,
+            Intent::SetNightLight { mode } => self.ops.set_night_light(*mode).await,
             // Policy never routes these here; fail closed if it ever does.
             _ => Err("not executable".into()),
         };
@@ -442,6 +463,18 @@ pub(crate) mod tests {
         fn open_settings(&self, page: crate::intent::SettingsPage) -> BoxFuture<'_, OpResult> {
             self.log(&format!("settings {}", page.id()))
         }
+        fn dnd_status(&self) -> BoxFuture<'_, OpResult> {
+            self.log("dnd-status")
+        }
+        fn set_dnd(&self, enabled: bool, minutes: u32) -> BoxFuture<'_, OpResult> {
+            self.log(&format!("dnd {enabled} {minutes}"))
+        }
+        fn night_light_status(&self) -> BoxFuture<'_, OpResult> {
+            self.log("night-light-status")
+        }
+        fn set_night_light(&self, mode: NightLightMode) -> BoxFuture<'_, OpResult> {
+            self.log(&format!("night-light {mode:?}"))
+        }
     }
 
     fn assistant() -> (Assistant<FakeOps>, FakeOps) {
@@ -523,6 +556,37 @@ pub(crate) mod tests {
                 "nothing runs before confirmation"
             );
             zbus::block_on(a.confirm(":1.1", &r.request_id.unwrap()));
+            assert_eq!(calls(&ops).last().unwrap(), call);
+        }
+    }
+
+    #[test]
+    fn quiet_and_night_light_ask_first_questions_do_not() {
+        let (a, ops) = assistant();
+        for (q, call) in [
+            ("is do not disturb on?", "dnd-status"),
+            ("is night light on", "night-light-status"),
+        ] {
+            assert_eq!(zbus::block_on(a.ask(":1.1", q)).status, ReplyStatus::Done, "{q}");
+            assert_eq!(calls(&ops).last().unwrap(), call);
+        }
+        for (text, question, call) in [
+            (
+                "Turn on do not disturb for 2 hours",
+                "for 2 hours (until ",
+                "dnd true 120",
+            ),
+            ("do not disturb", "until you turn it off", "dnd true 0"),
+            ("turn off do not disturb", "Turn Do Not Disturb off?", "dnd false 0"),
+            ("turn on night light", "now?", "night-light AlwaysOn"),
+            ("turn night light off", "Turn Night Light off?", "night-light Off"),
+        ] {
+            let r = zbus::block_on(a.ask(":1.1", text));
+            assert_eq!(r.status, ReplyStatus::NeedsConfirmation, "{text}");
+            assert!(r.message.contains(question), "{text}: {}", r.message);
+            assert_ne!(calls(&ops).last().unwrap(), call, "nothing runs before confirmation");
+            let done = zbus::block_on(a.confirm(":1.1", &r.request_id.unwrap()));
+            assert_eq!(done.status, ReplyStatus::Done);
             assert_eq!(calls(&ops).last().unwrap(), call);
         }
     }
@@ -640,6 +704,28 @@ pub(crate) mod tests {
             "pages are a closed set"
         );
         assert!(Intent::from_provider_json(r#"{"intent":"open_settings"}"#).is_err());
+        assert_eq!(
+            Intent::from_provider_json(r#"{"intent":"set_do_not_disturb","enabled":true,"minutes":90}"#),
+            Ok(Intent::SetDoNotDisturb {
+                enabled: true,
+                minutes: 90
+            })
+        );
+        assert!(
+            Intent::from_provider_json(r#"{"intent":"set_do_not_disturb","enabled":false,"minutes":5}"#).is_err(),
+            "off takes no duration"
+        );
+        assert!(
+            Intent::from_provider_json(r#"{"intent":"set_do_not_disturb","enabled":true,"minutes":99999}"#).is_err()
+        );
+        assert!(Intent::from_provider_json(r#"{"intent":"set_do_not_disturb","enabled":true}"#).is_err());
+        assert_eq!(
+            Intent::from_provider_json(r#"{"intent":"set_night_light","mode":"schedule"}"#),
+            Ok(Intent::SetNightLight {
+                mode: NightLightMode::Schedule
+            })
+        );
+        assert!(Intent::from_provider_json(r#"{"intent":"set_night_light","mode":"blue"}"#).is_err());
     }
 
     #[test]

@@ -54,6 +54,12 @@ pub fn capability(intent: &Intent) -> Capability {
         Intent::SetBrightness { .. } => ("display.brightness.set", Settings, true),
         Intent::SetVolume { .. } => ("sound.volume.set", Settings, true),
         Intent::SetMuted { .. } => ("sound.mute.set", Settings, true),
+        Intent::DoNotDisturbStatus => ("notifications.dnd.status", ReadOnly, true),
+        // The user's own notification setting (Plasma's Do Not Disturb).
+        Intent::SetDoNotDisturb { .. } => ("notifications.dnd.set", Settings, true),
+        Intent::NightLightStatus => ("display.night_light.status", ReadOnly, true),
+        // The user's own compositor setting (KWin's Night Light).
+        Intent::SetNightLight { .. } => ("display.night_light.set", Settings, true),
         // Fetches metadata only; authorized by polkit updates.check.
         Intent::CheckUpdates => ("updates.check", ReadOnly, true),
         // Admin authentication again in mados-daemon (polkit updates.apply).
@@ -99,6 +105,21 @@ mod tests {
         assert_eq!(decide(&Intent::InstallUpdate), Decision::Confirm);
         assert_eq!(decide(&Intent::NetworkStatus), Decision::Execute);
         assert_eq!(decide(&Intent::HealthCheck), Decision::Execute);
+        assert_eq!(decide(&Intent::DoNotDisturbStatus), Decision::Execute);
+        assert_eq!(decide(&Intent::NightLightStatus), Decision::Execute);
+        assert_eq!(
+            decide(&Intent::SetDoNotDisturb {
+                enabled: true,
+                minutes: 60
+            }),
+            Decision::Confirm
+        );
+        assert_eq!(
+            decide(&Intent::SetNightLight {
+                mode: crate::intent::NightLightMode::AlwaysOn
+            }),
+            Decision::Confirm
+        );
         assert_eq!(
             decide(&Intent::RestartService {
                 unit: "cups.service".into(),
@@ -139,6 +160,15 @@ mod tests {
             Intent::SetBrightness { percent: 50 },
             Intent::SetVolume { percent: 10 },
             Intent::SetMuted { muted: true },
+            Intent::DoNotDisturbStatus,
+            Intent::SetDoNotDisturb {
+                enabled: false,
+                minutes: 0,
+            },
+            Intent::NightLightStatus,
+            Intent::SetNightLight {
+                mode: crate::intent::NightLightMode::Off,
+            },
             Intent::CheckUpdates,
             Intent::InstallUpdate,
             Intent::ConnectDevice { name: "x".into() },

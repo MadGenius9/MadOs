@@ -4,7 +4,7 @@
 //! text. It exists so the full request → intent → policy → API pipeline works
 //! without any model, offline, and as a fallback.
 
-use crate::intent::{Intent, SettingsPage};
+use crate::intent::{Intent, NightLightMode, SettingsPage};
 
 fn has_any(text: &str, words: &[&str]) -> bool {
     words.iter().any(|w| text.contains(w))
@@ -49,7 +49,11 @@ const PAGE_WORDS: &[(&[&str], SettingsPage)] = &[
         SettingsPage::Network,
     ),
     (&["bluetooth"], SettingsPage::Bluetooth),
-    (&["display", "screen", "monitor", "brightness"], SettingsPage::Display),
+    (&["notification", "do not disturb"], SettingsPage::Notifications),
+    (
+        &["display", "screen", "monitor", "brightness", "night light"],
+        SettingsPage::Display,
+    ),
     (&["sound", "audio", "volume", "speaker"], SettingsPage::Sound),
     (&["power", "battery"], SettingsPage::Power),
     (&["storage", "disk"], SettingsPage::Storage),
@@ -88,12 +92,20 @@ fn is_wifi_word(t: &str) -> bool {
 /// anything. Checked before the on/off rules, which would read "on" as a
 /// request.
 fn status_question(t: &str) -> Option<Intent> {
-    let question = ["is ", "are ", "am i ", "what", "which", "do i ", "how is "]
-        .iter()
-        .any(|q| t.starts_with(q))
+    let question = [
+        "is ", "are ", "am i ", "what", "which", "do i ", "how is ", "when ", "how long",
+    ]
+    .iter()
+    .any(|q| t.starts_with(q))
         || t.contains("status");
     if !question {
         return None;
+    }
+    if is_dnd_phrase(t) {
+        return Some(Intent::DoNotDisturbStatus);
+    }
+    if is_night_light_phrase(t) {
+        return Some(Intent::NightLightStatus);
     }
     if t.contains("bluetooth") || t.contains("devices") {
         return Some(Intent::BluetoothStatus);
@@ -102,6 +114,162 @@ fn status_question(t: &str) -> Option<Intent> {
         return Some(Intent::NetworkStatus);
     }
     None
+}
+
+fn is_dnd_phrase(t: &str) -> bool {
+    has_any(
+        t,
+        &[
+            "do not disturb",
+            "don't disturb",
+            "dont disturb",
+            "focus mode",
+            "notification",
+        ],
+    ) || t.split(|c: char| !c.is_alphanumeric()).any(|w| w == "dnd")
+}
+
+fn is_night_light_phrase(t: &str) -> bool {
+    has_any(
+        t,
+        &[
+            "night light",
+            "nightlight",
+            "night mode",
+            "night shift",
+            "night color",
+            "night colour",
+            "blue light",
+            "screen warmer",
+            "warmer screen",
+            "warm colors",
+            "warm colours",
+            "easier on my eyes",
+            "eye strain",
+        ],
+    )
+}
+
+/// "for 2 hours", "30 min", "an hour", "until tomorrow morning" → minutes.
+/// `None` when no length is given.
+fn duration_minutes(t: &str) -> Option<u32> {
+    if has_any(t, &["half an hour", "half hour"]) {
+        return Some(30);
+    }
+    if has_any(t, &["tomorrow", "morning", "tonight", "the night", "overnight"]) {
+        let now = mados_api::kconfig::now();
+        let end = mados_api::kconfig::next_local_hour(now, 8)?;
+        return Some(((end - now + 59) / 60) as u32);
+    }
+    let words: Vec<&str> = t
+        .split(|c: char| !c.is_alphanumeric())
+        .filter(|w| !w.is_empty())
+        .collect();
+    for (i, w) in words.iter().enumerate() {
+        let n: Option<u32> = match *w {
+            "a" | "an" | "one" => Some(1),
+            "two" => Some(2),
+            "three" => Some(3),
+            "four" => Some(4),
+            "five" => Some(5),
+            "ten" => Some(10),
+            "fifteen" => Some(15),
+            "twenty" => Some(20),
+            "thirty" => Some(30),
+            "forty" => Some(40),
+            "fifty" => Some(50),
+            "ninety" => Some(90),
+            num => num.parse().ok(),
+        };
+        let Some(n) = n else { continue };
+        let unit = words.get(i + 1).copied().unwrap_or("");
+        let minutes = match unit {
+            "min" | "mins" | "minute" | "minutes" | "m" => n,
+            "hour" | "hours" | "hr" | "hrs" | "h" => n.saturating_mul(60),
+            "day" | "days" => n.saturating_mul(1440),
+            _ => continue,
+        };
+        return Some(minutes.clamp(1, mados_api::dnd::MAX_MINUTES));
+    }
+    None
+}
+
+/// Do Not Disturb: "turn on do not disturb for an hour", "mute
+/// notifications", "dnd off".
+fn do_not_disturb(t: &str) -> Option<Intent> {
+    if !is_dnd_phrase(t) {
+        return None;
+    }
+    let names_mode = has_any(t, &["do not disturb", "don't disturb", "dont disturb", "focus mode"])
+        || t.split(|c: char| !c.is_alphanumeric()).any(|w| w == "dnd");
+    let enabled = if names_mode {
+        // "do not disturb" alone, or "for an hour", means on.
+        on_off(t) != Some(false) && !has_any(t, &["end ", "exit ", "leave "])
+    } else {
+        // About notifications themselves: silencing them turns the mode on.
+        let silence = has_any(
+            t,
+            &[
+                "mute", "silence", "pause", "hide", "stop", "block", "turn off", "disable", "quiet",
+            ],
+        );
+        let allow = has_any(
+            t,
+            &[
+                "unmute",
+                "resume",
+                "turn on",
+                "enable",
+                "allow",
+                "show notification",
+                "back on",
+                "unpause",
+            ],
+        );
+        match (silence && !t.contains("unmute") && !t.contains("unpause"), allow) {
+            (true, _) => true,
+            (false, true) => false,
+            // "Why am I not getting notifications?"
+            (false, false) => return Some(Intent::DoNotDisturbStatus),
+        }
+    };
+    let minutes = if enabled { duration_minutes(t).unwrap_or(0) } else { 0 };
+    Some(Intent::SetDoNotDisturb { enabled, minutes })
+}
+
+/// Night Light: "turn on night light", "night light at sunset", "make the
+/// screen warmer", "turn off night light".
+fn night_light(t: &str) -> Option<Intent> {
+    if !is_night_light_phrase(t) {
+        return None;
+    }
+    let off = match on_off(t) {
+        Some(false) => true,
+        // "Turn off the blue light" means filter it: that is on.
+        _ => has_any(t, &["no night light", "without night light"]),
+    } && !(t.contains("blue light") && !t.contains("filter"));
+    let mode = if off {
+        NightLightMode::Off
+    } else if has_any(
+        t,
+        &[
+            "sunset",
+            "sunrise",
+            "schedule",
+            "automatic",
+            "every night",
+            "every evening",
+            "at night",
+            "in the evening",
+            "evenings",
+            "when it gets dark",
+        ],
+    ) {
+        NightLightMode::Schedule
+    } else {
+        NightLightMode::AlwaysOn
+    };
+    Some(Intent::SetNightLight { mode })
 }
 
 /// "What's wrong with my computer?", "Run a health check", "Is my laptop OK?"
@@ -176,6 +344,13 @@ pub fn parse(input: &str) -> Option<Intent> {
     }
     if is_health_question(t) {
         return Some(Intent::HealthCheck);
+    }
+    // Before sound: "mute notifications" is Do Not Disturb, not the volume.
+    if let Some(intent) = do_not_disturb(t) {
+        return Some(intent);
+    }
+    if let Some(intent) = night_light(t) {
+        return Some(intent);
     }
 
     if has_any(
@@ -533,6 +708,92 @@ mod tests {
         assert_eq!(p("check for updates"), Some(Intent::CheckUpdates));
         assert_eq!(p("check updates"), Some(Intent::CheckUpdates));
         assert_eq!(p("check my battery"), Some(Intent::BatteryStatus));
+    }
+
+    #[test]
+    fn do_not_disturb() {
+        let dnd = |enabled, minutes| Some(Intent::SetDoNotDisturb { enabled, minutes });
+        assert_eq!(p("Turn on Do Not Disturb"), dnd(true, 0));
+        assert_eq!(p("do not disturb"), dnd(true, 0));
+        assert_eq!(p("Do not disturb for 2 hours"), dnd(true, 120));
+        assert_eq!(p("dnd for 45 min"), dnd(true, 45));
+        assert_eq!(p("turn on do not disturb for an hour"), dnd(true, 60));
+        assert_eq!(p("do not disturb for half an hour"), dnd(true, 30));
+        assert_eq!(p("do not disturb for 30 days"), dnd(true, mados_api::dnd::MAX_MINUTES));
+        assert_eq!(p("turn off do not disturb"), dnd(false, 0));
+        assert_eq!(p("DND off"), dnd(false, 0));
+        assert_eq!(
+            p("disable do not disturb for 2 hours"),
+            dnd(false, 0),
+            "off takes no time"
+        );
+        assert_eq!(p("mute notifications"), dnd(true, 0));
+        assert_eq!(p("silence notifications for 20 minutes"), dnd(true, 20));
+        assert_eq!(p("turn off notifications"), dnd(true, 0));
+        assert_eq!(p("unmute notifications"), dnd(false, 0));
+        assert_eq!(p("turn notifications back on"), dnd(false, 0));
+        match p("do not disturb until tomorrow morning") {
+            Some(Intent::SetDoNotDisturb { enabled: true, minutes }) => assert!((1..=1440).contains(&minutes)),
+            other => panic!("{other:?}"),
+        }
+        assert_eq!(p("is do not disturb on?"), Some(Intent::DoNotDisturbStatus));
+        assert_eq!(p("how long is dnd on"), Some(Intent::DoNotDisturbStatus));
+        assert_eq!(
+            p("open notification settings"),
+            Some(Intent::OpenSettings {
+                page: SettingsPage::Notifications
+            })
+        );
+        assert_eq!(p("mute"), Some(Intent::SetMuted { muted: true }), "sound still mutes");
+        assert_eq!(
+            p("why am I not getting notifications"),
+            Some(Intent::DoNotDisturbStatus)
+        );
+    }
+
+    #[test]
+    fn night_light() {
+        let nl = |mode| Some(Intent::SetNightLight { mode });
+        assert_eq!(p("Turn on night light"), nl(NightLightMode::AlwaysOn));
+        assert_eq!(
+            p("Turn on Night Light"),
+            nl(NightLightMode::AlwaysOn),
+            "Ask bar example"
+        );
+        assert_eq!(
+            p("Do not disturb for 1 hour"),
+            Some(Intent::SetDoNotDisturb {
+                enabled: true,
+                minutes: 60
+            }),
+            "Ask bar example"
+        );
+        assert_eq!(p("night light on"), nl(NightLightMode::AlwaysOn));
+        assert_eq!(p("make the screen warmer"), nl(NightLightMode::AlwaysOn));
+        assert_eq!(p("turn on night light at sunset"), nl(NightLightMode::Schedule));
+        assert_eq!(p("night light every evening"), nl(NightLightMode::Schedule));
+        assert_eq!(p("turn off night light"), nl(NightLightMode::Off));
+        assert_eq!(p("disable the nightlight"), nl(NightLightMode::Off));
+        assert_eq!(p("turn on the blue light filter"), nl(NightLightMode::AlwaysOn));
+        assert_eq!(p("turn off the blue light filter"), nl(NightLightMode::Off));
+        assert_eq!(
+            p("turn off blue light"),
+            nl(NightLightMode::AlwaysOn),
+            "filter the blue light"
+        );
+        assert_eq!(p("is night light on"), Some(Intent::NightLightStatus));
+        assert_eq!(p("when does night light turn on"), Some(Intent::NightLightStatus));
+        assert_eq!(
+            p("open night light settings"),
+            Some(Intent::OpenSettings {
+                page: SettingsPage::Display
+            })
+        );
+        assert_eq!(
+            p("set brightness to 40"),
+            Some(Intent::SetBrightness { percent: 40 }),
+            "brightness unaffected"
+        );
     }
 
     #[test]

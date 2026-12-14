@@ -6,6 +6,7 @@
 //! "run this command" intent that executes — [`Intent::RunCommand`] exists
 //! only so such requests can be recognised and refused explicitly.
 
+pub use mados_api::night_light::NightLightMode;
 use serde::{Deserialize, Serialize};
 
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
@@ -34,6 +35,18 @@ pub enum Intent {
     },
     SetMuted {
         muted: bool,
+    },
+    /// Whether Do Not Disturb is on, and until when.
+    DoNotDisturbStatus,
+    /// Do Not Disturb on for `minutes` (0 = until turned off), or off
+    /// (`minutes` is then 0).
+    SetDoNotDisturb {
+        enabled: bool,
+        minutes: u32,
+    },
+    NightLightStatus,
+    SetNightLight {
+        mode: NightLightMode,
     },
     CheckUpdates,
     InstallUpdate,
@@ -81,6 +94,7 @@ pub enum SettingsPage {
     Bluetooth,
     Display,
     Sound,
+    Notifications,
     Power,
     Storage,
     Users,
@@ -91,13 +105,14 @@ pub enum SettingsPage {
 }
 
 impl SettingsPage {
-    pub const ALL: [SettingsPage; 13] = [
+    pub const ALL: [SettingsPage; 14] = [
         Self::About,
         Self::Health,
         Self::Network,
         Self::Bluetooth,
         Self::Display,
         Self::Sound,
+        Self::Notifications,
         Self::Power,
         Self::Storage,
         Self::Users,
@@ -116,6 +131,7 @@ impl SettingsPage {
             Self::Bluetooth => "bluetooth",
             Self::Display => "display",
             Self::Sound => "sound",
+            Self::Notifications => "notifications",
             Self::Power => "power",
             Self::Storage => "storage",
             Self::Users => "users",
@@ -135,6 +151,7 @@ impl SettingsPage {
             Self::Bluetooth => "Bluetooth",
             Self::Display => "Display",
             Self::Sound => "Sound",
+            Self::Notifications => "Notifications",
             Self::Power => "Power",
             Self::Storage => "Storage",
             Self::Users => "Users",
@@ -179,6 +196,13 @@ impl Intent {
         match self {
             Intent::SetBrightness { percent } if *percent > 100 => Err("brightness must be 0-100".into()),
             Intent::SetVolume { percent } if *percent > 100 => Err("volume must be 0-100".into()),
+            Intent::SetDoNotDisturb {
+                enabled: false,
+                minutes,
+            } if *minutes != 0 => Err("turning Do Not Disturb off takes no duration".into()),
+            Intent::SetDoNotDisturb { minutes, .. } if *minutes > mados_api::dnd::MAX_MINUTES => {
+                Err("Do Not Disturb can be timed for at most a week".into())
+            }
             Intent::ConnectDevice { name }
             | Intent::DisconnectDevice { name }
             | Intent::OpenApp { name }

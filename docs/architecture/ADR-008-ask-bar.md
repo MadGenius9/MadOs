@@ -55,6 +55,11 @@ A button asks the action's question with Confirm/Cancel before calling
 grew to 120 px so a short list of findings fits, and "What's wrong with my
 computer?" replaced "Open Wi-Fi settings" among the examples.
 
+**Do Not Disturb and Night Light (2026-12-14).** The examples are now
+"How much battery is left?", "Do not disturb for 1 hour", "Turn on Night
+Light" and "What's wrong with my computer?" (four, so the bar keeps its
+width). Both changes ask first, like any other (ADR-010).
+
 ## Verification
 
 - Unit tests map every reply status to what the bar shows (`mados-ask`).

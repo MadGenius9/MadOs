@@ -59,6 +59,9 @@ system APIs over D-Bus: org.mados.System1 (polkit), NetworkManager, BlueZ, login
 | bluetooth.connect / bluetooth.disconnect | ConnectDevice / DisconnectDevice | settings | BlueZ `Device1.Connect` / `Disconnect`, paired devices only, matched by name or kind ("headphones") |
 | display.brightness.set | SetBrightness | settings | logind `Session.SetBrightness` |
 | sound.volume.set / sound.mute.set | SetVolume / SetMuted | settings | `mados-audio` (user's sound server) |
+| notifications.dnd.status / display.night_light.status | DoNotDisturbStatus / NightLightStatus | read-only | `mados_api::dnd` / `mados_api::night_light` (ADR-010) |
+| notifications.dnd.set | SetDoNotDisturb { enabled, minutes } | settings | Plasma's `plasmanotifyrc` + KConfig change signal; `minutes` 0 = until turned off, at most 7 days (ADR-010) |
+| display.night_light.set | SetNightLight { mode } | settings | KWin's `kwinrc` `[NightColor]` + KConfig change signal; mode from a closed enum: off, schedule, always_on (ADR-010) |
 | updates.check | CheckUpdates | read-only | org.mados.System1 `CheckForUpdate` (polkit updates.check) |
 | updates.install | InstallUpdate | privileged | org.mados.System1 `StartUpdate` (confirmation + polkit admin auth); waits for `UpdateJobFinished` |
 | files.search, apps.open, apps.install | … | — | **not implemented** |

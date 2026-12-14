@@ -80,6 +80,12 @@ pub fn status_label() -> gtk::Label {
         .build()
 }
 
+/// Shows `text` in a status label, hiding the label while it is empty.
+pub fn show_status(label: &gtk::Label, text: &str) {
+    label.set_label(text);
+    label.set_visible(!text.is_empty());
+}
+
 /// Asks a yes/no question; calls `on_yes` only if confirmed.
 pub fn confirm(parent: &impl IsA<gtk::Widget>, message: &str, detail: &str, action: &str, on_yes: impl Fn() + 'static) {
     let dialog = gtk::AlertDialog::builder()

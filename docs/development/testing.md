@@ -73,6 +73,14 @@ copy-on-write overlay) and checks:
      lists the ids of what the check found on the VM (or `none`) and areas it
      could not check as `skipped-AREA`; they are reported, not judged, since a
      busy VM may legitimately be low on memory.
+   - **quiet** — same marker (ADR-010): the session check asks the assistant
+     "Turn on do not disturb for 10 minutes", confirms, and waits for
+     Plasma's `org.freedesktop.Notifications` `Inhibited` to become true,
+     then turns it off and waits for false (`dnd=ok`); then "Turn on night
+     light" / "Turn off night light" and waits for KWin's Night Light
+     `enabled` to follow (`night_light=ok`, or `ok-nocolour` when KWin says
+     the virtual display can't change colours). The user's files are
+     restored afterwards.
    - **askbar** — the Ask bar's shortcut, end to end (ADR-008). `MADOS_APPS`
      carries `ask_shortcut=meta+space` when kglobalaccel reports Meta+Space
      for `org.mados.Ask.desktop`. The smoke test then presses Meta+Space on
@@ -98,7 +106,7 @@ harness):
 MADOS_BOOT_OK version=0.1.0-dev build=<id> kernel=<release> selinux=enforcing labels=ok state=running failed=none greenboot=green grub=ok
 MADOS_SESSION_OK type=wayland class=user desktop=KDE user=mados
 MADOS_SESSION_NONE reason=timeout
-MADOS_APPS terminal=ok files=ok browser=ok settings=ok audio=ok daemon=ok bootc=ok assistant=ok first_run=running kde_welcome=absent defaults=ok sound=ok ask_shortcut=meta+space checkup=ok checkup_findings=none
+MADOS_APPS terminal=ok files=ok browser=ok settings=ok audio=ok daemon=ok bootc=ok assistant=ok first_run=running kde_welcome=absent defaults=ok sound=ok ask_shortcut=meta+space checkup=ok checkup_findings=none dnd=ok night_light=ok
 MADOS_APPS_NONE reason=timeout
 MADOS_ASK opened=ok seconds=0.6
 MADOS_ASK_NONE reason=timeout

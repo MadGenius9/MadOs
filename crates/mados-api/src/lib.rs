@@ -18,8 +18,11 @@ use zbus::proxy;
 pub mod accounts;
 pub mod bluetooth;
 pub mod display;
+pub mod dnd;
 pub mod health;
+pub mod kconfig;
 pub mod network;
+pub mod night_light;
 pub mod power;
 
 pub use mados_core::names;

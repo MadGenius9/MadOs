@@ -9,9 +9,9 @@
 //! writes them, after which PowerDevil is asked over the session bus to
 //! reload them. Nothing here needs privileges.
 
+use crate::kconfig::{self, parse_bool, KConfig};
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
-use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
 use zbus::zvariant::{OwnedObjectPath, OwnedValue};
@@ -292,29 +292,16 @@ pub fn default_idle(source: PowerSource, platform: Platform) -> IdleSettings {
 
 /// `$XDG_CONFIG_HOME/powerdevilrc`, or `~/.config/powerdevilrc`.
 pub fn powerdevil_config() -> Option<PathBuf> {
-    let base = std::env::var_os("XDG_CONFIG_HOME")
-        .filter(|v| !v.is_empty())
-        .map(PathBuf::from)
-        .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".config")))?;
-    Some(base.join("powerdevilrc"))
+    kconfig::user_config("powerdevilrc")
 }
 
 /// AutoSuspendAction value for "sleep" (PowerDevil `PowerButtonAction::Sleep`).
 const ACTION_SLEEP: u32 = 1;
 
-fn parse_bool(v: &str) -> Option<bool> {
-    match v.to_ascii_lowercase().as_str() {
-        "true" | "on" | "yes" | "1" => Some(true),
-        "false" | "off" | "no" | "0" => Some(false),
-        _ => None,
-    }
-}
-
 /// The idle settings in effect for `source`: the user's file over
 /// PowerDevil's defaults. A missing or unreadable file means defaults.
 pub fn idle_settings(config: &Path, source: PowerSource, platform: Platform) -> IdleSettings {
-    let text = fs::read_to_string(config).unwrap_or_default();
-    let cfg = KConfig::parse(&text);
+    let cfg = KConfig::read_or_default(config);
     let defaults = default_idle(source, platform);
     let g = source.group();
     let display = [g, "Display"];
@@ -352,12 +339,7 @@ pub fn idle_settings(config: &Path, source: PowerSource, platform: Platform) -> 
 /// Saves one idle timeout (`None` = never) for `source`, keeping every other
 /// setting in the file. Call [`reload_powerdevil`] afterwards.
 pub fn set_idle(config: &Path, source: PowerSource, action: IdleAction, after: Option<u32>) -> io::Result<()> {
-    let text = match fs::read_to_string(config) {
-        Ok(t) => t,
-        Err(e) if e.kind() == io::ErrorKind::NotFound => String::new(),
-        Err(e) => return Err(e),
-    };
-    let mut cfg = KConfig::parse(&text);
+    let mut cfg = KConfig::read(config)?;
     let g = source.group();
     let display = [g, "Display"];
     let suspend = [g, "SuspendAndShutdown"];
@@ -388,13 +370,7 @@ pub fn set_idle(config: &Path, source: PowerSource, action: IdleAction, after: O
             }
         },
     }
-    if let Some(dir) = config.parent() {
-        fs::create_dir_all(dir)?;
-    }
-    // Replace the file in one step so PowerDevil never reads half of it.
-    let tmp = config.with_extension("mados-tmp");
-    fs::write(&tmp, cfg.to_string())?;
-    fs::rename(&tmp, config)
+    cfg.write(config)
 }
 
 /// Asks PowerDevil (session bus) to re-read its settings, as KDE's power
@@ -415,157 +391,15 @@ pub async fn reload_powerdevil(session: &Connection) -> zbus::Result<bool> {
     }
 }
 
-// ---------------------------------------------------------------- KConfig file
-
-/// Minimal reader/writer for KDE's INI dialect (KConfig): groups such as
-/// `[AC][Display]`, `key=value` entries, comments. Edits keep every other
-/// line of the file as it was.
-#[derive(Debug, Default)]
-struct KConfig {
-    lines: Vec<String>,
-}
-
-/// `[AC][Display]` -> `["AC", "Display"]`; `None` for non-group lines.
-fn group_of(line: &str) -> Option<Vec<String>> {
-    let mut rest = line.trim();
-    if !rest.starts_with('[') {
-        return None;
-    }
-    let mut parts = Vec::new();
-    while let Some(r) = rest.strip_prefix('[') {
-        let end = r.find(']')?;
-        let part = &r[..end];
-        // `[$i]` and other `$` markers are options, not part of the name.
-        if !part.starts_with('$') {
-            parts.push(part.to_string());
-        }
-        rest = &r[end + 1..];
-    }
-    rest.trim().is_empty().then_some(parts)
-}
-
-/// Key of an entry line, without option markers such as `[$e]`.
-fn key_of(line: &str) -> Option<&str> {
-    let t = line.trim_start();
-    if t.starts_with('#') || t.starts_with('[') {
-        return None;
-    }
-    let (k, _) = t.split_once('=')?;
-    let k = k.trim_end();
-    Some(k.split_once("[$").map_or(k, |(base, _)| base))
-}
-
-impl KConfig {
-    fn parse(text: &str) -> Self {
-        Self {
-            lines: text.lines().map(str::to_string).collect(),
-        }
-    }
-
-    fn matches(found: &[String], group: &[&str]) -> bool {
-        found.len() == group.len() && found.iter().zip(group).all(|(a, b)| a == b)
-    }
-
-    /// Value of `key` in `group`; the last entry wins, as in KConfig.
-    fn get(&self, group: &[&str], key: &str) -> Option<String> {
-        let mut current: Vec<String> = Vec::new();
-        let mut value = None;
-        for line in &self.lines {
-            if let Some(g) = group_of(line) {
-                current = g;
-            } else if Self::matches(&current, group) && key_of(line) == Some(key) {
-                value = line.split_once('=').map(|(_, v)| v.trim().to_string());
-            }
-        }
-        value
-    }
-
-    fn set(&mut self, group: &[&str], key: &str, value: &str) {
-        let entry = format!("{key}={value}");
-        let mut current: Vec<String> = Vec::new();
-        let mut existing = None;
-        let mut group_end = None;
-        for (i, line) in self.lines.iter().enumerate() {
-            let header = group_of(line);
-            let is_header = header.is_some();
-            if let Some(g) = header {
-                current = g;
-            }
-            if !Self::matches(&current, group) {
-                continue;
-            }
-            if !is_header && key_of(line) == Some(key) {
-                existing = Some(i);
-            }
-            // New entries go after the group's last non-blank line.
-            if is_header || !line.trim().is_empty() {
-                group_end = Some(i + 1);
-            }
-        }
-        if let Some(i) = existing {
-            self.lines[i] = entry;
-        } else if let Some(i) = group_end {
-            self.lines.insert(i, entry);
-        } else {
-            if self.lines.last().is_some_and(|l| !l.trim().is_empty()) {
-                self.lines.push(String::new());
-            }
-            self.lines
-                .push(group.iter().map(|g| format!("[{g}]")).collect::<String>());
-            self.lines.push(entry);
-        }
-    }
-}
-
-impl std::fmt::Display for KConfig {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        for line in &self.lines {
-            writeln!(f, "{line}")?;
-        }
-        Ok(())
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::fs;
 
     const PHYSICAL: Platform = Platform {
         virtual_machine: false,
         can_suspend: true,
     };
-
-    #[test]
-    fn kconfig_groups_keys_and_edits() {
-        let text = "# comment\n[General]\nfoo=1\n\n[AC][Display]\nDimDisplayWhenIdle[$e]=false\nTurnOffDisplayIdleTimeoutSec=60\n\n[AC]\nicon=x\n";
-        let mut c = KConfig::parse(text);
-        assert_eq!(
-            c.get(&["AC", "Display"], "DimDisplayWhenIdle").as_deref(),
-            Some("false")
-        );
-        assert_eq!(c.get(&["AC"], "icon").as_deref(), Some("x"));
-        assert_eq!(c.get(&["AC"], "TurnOffDisplayIdleTimeoutSec"), None, "other group");
-        c.set(&["AC", "Display"], "TurnOffDisplayIdleTimeoutSec", "120");
-        c.set(&["AC", "Display"], "DimDisplayIdleTimeoutSec", "30");
-        c.set(&["Battery", "SuspendAndShutdown"], "AutoSuspendAction", "0");
-        assert_eq!(
-            c.to_string(),
-            "# comment\n[General]\nfoo=1\n\n[AC][Display]\nDimDisplayWhenIdle[$e]=false\nTurnOffDisplayIdleTimeoutSec=120\nDimDisplayIdleTimeoutSec=30\n\n[AC]\nicon=x\n\n[Battery][SuspendAndShutdown]\nAutoSuspendAction=0\n"
-        );
-        assert_eq!(group_of("[AC][Display][$i]"), Some(vec!["AC".into(), "Display".into()]));
-        assert_eq!(group_of("[broken"), None);
-        assert_eq!(key_of("  # x=1"), None);
-    }
-
-    #[test]
-    fn kconfig_empty_group_and_empty_file() {
-        let mut c = KConfig::parse("[AC][Display]\n[Other]\nx=1\n");
-        c.set(&["AC", "Display"], "k", "v");
-        assert_eq!(c.to_string(), "[AC][Display]\nk=v\n[Other]\nx=1\n");
-        let mut e = KConfig::parse("");
-        e.set(&["AC", "Display"], "k", "v");
-        assert_eq!(e.to_string(), "[AC][Display]\nk=v\n");
-    }
 
     #[test]
     fn idle_defaults_follow_powerdevil() {

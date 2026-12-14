@@ -23,8 +23,8 @@ use std::sync::OnceLock;
 /// Examples shown under an empty bar; all handled by the rule-based provider.
 const SUGGESTIONS: &[&str] = &[
     "How much battery is left?",
-    "Turn Bluetooth on",
-    "Set the volume to 30%",
+    "Do not disturb for 1 hour",
+    "Turn on Night Light",
     "What's wrong with my computer?",
 ];
 /// mados-ai refuses longer requests.
