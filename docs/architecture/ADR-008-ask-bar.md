@@ -1,8 +1,9 @@
 # ADR-008: Ask bar on Meta+Space
 
-- **Status:** Accepted; implemented, verified headless against the real
-  assistant (mock BlueZ/NetworkManager); the key press in a VM is checked by
-  the smoke test (`askbar` step)
+- **Status:** Accepted; verified in a VM (CI run #70: Meta+Space on the
+  VM's keyboard opened the bar in the development user's Plasma session on
+  the first press) and headless against the real assistant (mock
+  BlueZ/NetworkManager)
 - **Date:** 2026-12-13
 
 ## Context
@@ -58,6 +59,8 @@ Fedora 44 Kinoite (Plasma 6.8) was checked for the key:
   then presses Meta+Space on the VM's virtual keyboard through QMP
   `send-key`, the session check waits for `org.mados.Ask` on the session bus
   (`MADOS_ASK opened=ok`), and the smoke test saves `ask-bar.png`.
+  kglobalaccel reports a key sequence as four Qt key codes padded with
+  zeros (`[0x10000020, 0, 0, 0]` for Meta+Space, run #70).
 
 ## Consequences
 
