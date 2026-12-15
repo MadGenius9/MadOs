@@ -181,6 +181,9 @@ fn run_bootc(bootc: &Path, args: &[&str], timeout: Duration) -> Result<String, S
     }
 }
 
+/// errno "Text file busy" (Linux).
+const ETXTBSY: i32 = 26;
+
 /// Runs `program` (absolute path) with fixed `args`, `input` on stdin, the C
 /// locale and a deadline. Returns (succeeded, stdout, stderr); `Err` when it
 /// could not run or timed out.
@@ -194,15 +197,29 @@ fn run_program(
         .file_name()
         .map(|n| n.to_string_lossy().into_owned())
         .unwrap_or_default();
-    let mut child = Command::new(program)
-        .args(args)
-        // Output is parsed and logged; keep it in one language.
-        .env("LC_ALL", "C")
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .map_err(|e| format!("cannot run {name}: {e}"))?;
+    let spawn = || {
+        Command::new(program)
+            .args(args)
+            // Output is parsed and logged; keep it in one language.
+            .env("LC_ALL", "C")
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+    };
+    // "Text file busy": the program file was just written and another
+    // thread's child, between fork and exec, still holds it open. Happens
+    // with freshly written test tools; retry briefly.
+    let mut tries = 0;
+    let mut child = loop {
+        match spawn() {
+            Err(e) if e.raw_os_error() == Some(ETXTBSY) && tries < 20 => {
+                tries += 1;
+                std::thread::sleep(Duration::from_millis(25));
+            }
+            other => break other.map_err(|e| format!("cannot run {name}: {e}"))?,
+        }
+    };
     if let Some(mut stdin) = child.stdin.take() {
         // A closed pipe (the program did not read) is fine.
         let _ = std::io::Write::write_all(&mut stdin, input);
