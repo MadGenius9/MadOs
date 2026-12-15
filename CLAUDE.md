@@ -19,6 +19,7 @@ OSTree) as base + MadOS-owned services and apps on top:
 - `apps/mados-first-run` — welcome window shown once per user at first login
 - `apps/mados-ask` — Ask bar: Meta+Space anywhere opens a bar that talks to the assistant (ADR-008)
 - `crates/mados-audio` — sound devices, volume/mute via the user's sound server (libpulse)
+- `crates/mados-display` — screens: resolution, refresh rate, scale via KWin's output protocols (ADR-013)
 - `image/` — Containerfile (bootc), `config.env`, `installer/` (ISO)
 - `system/` — files installed into the image (`rootfs/`, `templates/`, `variants/dev/`)
 - `scripts/` — build tooling; `tests/config`, `tests/smoke` — validation and VM tests

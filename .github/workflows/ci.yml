@@ -233,7 +233,7 @@ jobs:
           mkdir -p results
           cp out/*.sha256 out/build-id out/image-ref out/published-ref results/ 2>/dev/null || true
           cp out/smoke/report.json out/smoke/serial.log out/smoke/qemu.log \
-             out/smoke/screen.* out/smoke/ask-bar.* results/ 2>/dev/null || true
+             out/smoke/screen.* out/smoke/ask-bar.* out/smoke/display-settings.* results/ 2>/dev/null || true
           if [ -d out/rollback ]; then
             mkdir -p results/rollback
             cp out/rollback/report.json out/rollback/serial.log out/rollback/qemu.log results/rollback/ 2>/dev/null || true

@@ -49,6 +49,23 @@ pub enum Intent {
     SetNightLight {
         mode: NightLightMode,
     },
+    /// Resolution, refresh rate and scale of the screens.
+    DisplayStatus,
+    /// Scale of the main screen in percent: how big text and everything else
+    /// is. Every display change is kept only if the user keeps it.
+    SetDisplayScale {
+        percent: u32,
+    },
+    /// Everything on the main screen one step bigger or smaller.
+    ChangeDisplayScale {
+        bigger: bool,
+    },
+    /// Resolution of the main screen; 0 × 0 = its recommended (native)
+    /// resolution.
+    SetResolution {
+        width: u32,
+        height: u32,
+    },
     CheckUpdates,
     InstallUpdate,
     /// "How much space can I free?": what a cleanup would delete, with the
@@ -219,6 +236,21 @@ impl Intent {
             | Intent::InstallApp { name } => check(name, "name"),
             Intent::FindFile { query } => check(query, "query"),
             Intent::FreeUpSpace { items } if items.is_empty() => Err("nothing to clean".into()),
+            Intent::SetDisplayScale { percent }
+                if !(mados_display::MIN_SCALE..=mados_display::MAX_SCALE).contains(percent) =>
+            {
+                Err(format!(
+                    "scale must be {}-{}%",
+                    mados_display::MIN_SCALE,
+                    mados_display::MAX_SCALE
+                ))
+            }
+            Intent::SetResolution { width: 0, height: 0 } => Ok(()),
+            Intent::SetResolution { width, height }
+                if !(320..=16384).contains(width) || !(200..=16384).contains(height) =>
+            {
+                Err("invalid resolution".into())
+            }
             Intent::RestartService { unit, .. } => {
                 if unit.ends_with(".service") && mados_api::health::valid_unit_name(unit) {
                     Ok(())

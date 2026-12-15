@@ -31,7 +31,8 @@
 //! presses Meta+Space on the VM's virtual keyboard once it sees `MADOS_APPS`,
 //! and this check waits for the bar (`org.mados.Ask`) to claim its bus name.
 //! That result goes to `$XDG_RUNTIME_DIR/mados/ask-check.json`, relayed as
-//! `MADOS_ASK`.
+//! `MADOS_ASK`. Before that it leaves the Settings Display page open, which
+//! the smoke test photographs once the Ask bar is closed again.
 //!
 //! Programs are started by fixed absolute paths with fixed arguments.
 
@@ -179,6 +180,16 @@ pub struct Report {
     /// (`no-colours`, `no-askbutton`, `no-lightning`, `qml-errors-N`).
     #[serde(default)]
     pub theme: String,
+    /// Screens through the assistant (ADR-013): a scale change reached KWin
+    /// and went back on "go back"; a resolution change went back by itself
+    /// when not kept. "ok", `ok-one-mode` (no second resolution to try), or
+    /// the step that failed.
+    #[serde(default)]
+    pub display: String,
+    /// The screens as KWin reported them, for humans:
+    /// `Virtual-1:1280x800@60,scale100,modes12`.
+    #[serde(default)]
+    pub display_found: String,
 }
 
 /// Result of the Ask bar key-press check.
@@ -223,6 +234,8 @@ impl Report {
             ("cleanup", &self.cleanup),
             ("cleanup_found", &self.cleanup_found),
             ("theme", &self.theme),
+            ("display", &self.display),
+            ("display_found", &self.display_found),
         ] {
             if !v.is_empty() {
                 parts.push(format!("{k}={v}"));
@@ -512,6 +525,138 @@ fn ask_and_confirm(conn: &zbus::blocking::Connection, text: &str) -> Result<(), 
     match parse(p.confirm(&id))?.status {
         mados_api::ReplyStatus::Done => Ok(()),
         st => Err(format!("confirm-{}", token(&format!("{st:?}")))),
+    }
+}
+
+/// Asks for a display change and confirms it; returns the id that keeps it.
+fn ask_and_change(conn: &zbus::blocking::Connection, text: &str) -> Result<String, String> {
+    let p = mados_api::AssistantProxyBlocking::new(conn).map_err(|e| format!("error-{}", token(&e.to_string())))?;
+    let parse = |r: zbus::Result<String>| -> Result<mados_api::AssistantReply, String> {
+        let json = r.map_err(|e| format!("error-{}", token(&e.to_string())))?;
+        serde_json::from_str(&json).map_err(|e| format!("error-{}", token(&e.to_string())))
+    };
+    let asked = parse(p.ask(text))?;
+    let Some(id) = asked
+        .request_id
+        .filter(|_| asked.status == mados_api::ReplyStatus::NeedsConfirmation)
+    else {
+        return Err(format!("ask-{}", token(&format!("{:?}", asked.status))));
+    };
+    let changed = parse(p.confirm(&id))?;
+    match (changed.status, changed.request_id) {
+        (mados_api::ReplyStatus::NeedsConfirmation, Some(keep)) => Ok(keep),
+        (st, _) => Err(format!("change-{}", token(&format!("{st:?}")))),
+    }
+}
+
+/// `Virtual-1:1280x800@60,scale100,modes12` for each screen that is on.
+pub fn display_found(screens: &[mados_display::Screen]) -> String {
+    let on: Vec<String> = screens
+        .iter()
+        .filter(|s| s.enabled)
+        .map(|s| {
+            let m = s.current.unwrap_or_default();
+            format!(
+                "{}:{}x{}@{},scale{},modes{}",
+                token(&s.name),
+                m.width,
+                m.height,
+                (m.refresh_mhz + 500) / 1000,
+                s.scale_percent(),
+                s.modes.len()
+            )
+        })
+        .collect();
+    if on.is_empty() {
+        "none".into()
+    } else {
+        on.join(",")
+    }
+}
+
+/// A resolution to try on a screen showing `cur`: a smaller one that every
+/// display shows well, else any other.
+pub fn other_resolution(screen: &mados_display::Screen) -> Option<mados_display::Mode> {
+    let cur = screen.current?;
+    let others: Vec<mados_display::Mode> = screen
+        .resolutions()
+        .into_iter()
+        .filter(|m| !m.same_size(&cur))
+        .collect();
+    others
+        .iter()
+        .find(|m| m.width < cur.width && m.width >= 1024 && m.height >= 600)
+        .or_else(|| others.first())
+        .copied()
+}
+
+/// The main screen's scale and size now.
+fn main_screen() -> Option<(u32, u32, u32)> {
+    let screens = mados_display::screens().ok()?;
+    let s = screens
+        .iter()
+        .filter(|s| s.enabled && s.current.is_some())
+        .min_by_key(|s| s.rank())?;
+    let m = s.current?;
+    Some((s.scale_percent(), m.width, m.height))
+}
+
+/// Display changes through the assistant reach KWin and go back: the scale
+/// on "go back", a resolution by itself when it is not kept.
+fn check_display(conn: &zbus::blocking::Connection) -> (String, String) {
+    let screens = match mados_display::screens() {
+        Ok(s) => s,
+        Err(e) => return (format!("no-screens-{}", token(&e.to_string())), String::new()),
+    };
+    let found = display_found(&screens);
+    let Some(main) = screens
+        .iter()
+        .filter(|s| s.enabled && s.current.is_some())
+        .min_by_key(|s| s.rank())
+    else {
+        return ("no-screen".into(), found);
+    };
+    let cur = main.current.unwrap_or_default();
+    let (scale, w, h) = (main.scale_percent(), cur.width, cur.height);
+    let before = mados_display::Snapshot::of(&screens);
+    let wait = Duration::from_secs(15);
+    let result = (|| -> Result<&'static str, String> {
+        let target = if scale == 125 { 150 } else { 125 };
+        let keep = ask_and_change(conn, &format!("set display scale to {target}%"))?;
+        if !wait_until(Some(target), || Some(main_screen().map(|m| m.0)), wait) {
+            return Err("scale-not-applied".into());
+        }
+        let p = mados_api::AssistantProxyBlocking::new(conn).map_err(|e| format!("error-{}", token(&e.to_string())))?;
+        p.cancel(&keep)
+            .map_err(|e| format!("cancel-{}", token(&e.to_string())))?;
+        if !wait_until(Some((scale, w, h)), || Some(main_screen()), wait) {
+            return Err("scale-not-undone".into());
+        }
+        let Some(other) = other_resolution(main) else {
+            return Ok("ok-one-mode");
+        };
+        ask_and_change(conn, &format!("set the resolution to {}x{}", other.width, other.height))?;
+        if !wait_until(
+            Some((other.width, other.height)),
+            || Some(main_screen().map(|m| (m.1, m.2))),
+            wait,
+        ) {
+            return Err("resolution-not-applied".into());
+        }
+        // Not kept: goes back by itself.
+        let back = Duration::from_secs(mados_display::KEEP_SECONDS) + wait;
+        if !wait_until(Some((scale, w, h)), || Some(main_screen()), back) {
+            return Err("resolution-not-undone".into());
+        }
+        Ok("ok")
+    })();
+    match result {
+        Ok(s) => (s.to_string(), found),
+        Err(e) => {
+            // Never leave the test machine changed.
+            let _ = mados_display::restore(&before);
+            (e, found)
+        }
     }
 }
 
@@ -914,6 +1059,7 @@ pub fn run(args: &[&str]) -> i32 {
     let dnd = check_dnd(&conn);
     let night_light = check_night_light(&conn);
     let (cleanup, cleanup_found) = check_cleanup(&conn);
+    let (display, display_found) = check_display(&conn);
     let report = Report {
         schema: REPORT_SCHEMA,
         apps: results,
@@ -935,10 +1081,13 @@ pub fn run(args: &[&str]) -> i32 {
         cleanup,
         cleanup_found,
         theme: check_theme(),
+        display,
+        display_found,
     };
     println!(
         "audio: {} daemon: {} bootc: {} assistant: {} first_run: {} kde_welcome: {} defaults: {} flathub: {} sound: {} \
-         ask_shortcut: {} checkup: {} findings: {} dnd: {} night_light: {} cleanup: {} cleanup_found: {} theme: {}",
+         ask_shortcut: {} checkup: {} findings: {} dnd: {} night_light: {} cleanup: {} cleanup_found: {} theme: {} \
+         display: {} display_found: {}",
         report.audio,
         report.daemon,
         report.bootc,
@@ -955,11 +1104,18 @@ pub fn run(args: &[&str]) -> i32 {
         report.night_light,
         report.cleanup,
         report.cleanup_found,
-        report.theme
+        report.theme,
+        report.display,
+        report.display_found
     );
     for mut c in children {
         let _ = c.kill();
         let _ = c.wait();
+    }
+    // Leaves the Display page open (in its own D-Bus activated unit) for
+    // the smoke test's screenshot after the Ask bar closes.
+    if let Ok(p) = mados_api::AssistantProxyBlocking::new(&conn) {
+        let _ = p.ask("open display settings");
     }
     if let Some(dir) = path.parent() {
         let _ = std::fs::create_dir_all(dir);
@@ -1201,6 +1357,41 @@ mod tests {
     }
 
     #[test]
+    fn display_test_choices() {
+        use mados_display::{Mode, Screen};
+        let m = |width, height, preferred| Mode {
+            width,
+            height,
+            refresh_mhz: 60_000,
+            preferred,
+        };
+        let mut s = Screen {
+            name: "Virtual-1".into(),
+            enabled: true,
+            scale: 1.0,
+            modes: vec![
+                m(2560, 1600, true),
+                m(1920, 1080, false),
+                m(1280, 800, false),
+                m(800, 600, false),
+            ],
+            current: Some(m(1920, 1080, false)),
+            ..Screen::default()
+        };
+        assert_eq!(other_resolution(&s), Some(m(1280, 800, false)));
+        s.current = Some(m(1280, 800, false));
+        assert_eq!(
+            other_resolution(&s),
+            Some(m(2560, 1600, true)),
+            "nothing smaller that fits"
+        );
+        s.modes.clear();
+        assert_eq!(other_resolution(&s), None);
+        assert_eq!(display_found(&[s]), "Virtual-1:1280x800@60,scale100,modes0");
+        assert_eq!(display_found(&[]), "none");
+    }
+
+    #[test]
     fn theme_from_plasma_files() {
         let globals = "[General]\nColorScheme=MadosAfterglow\n";
         let applets = "[Containments][1]\nwallpaperplugin=org.mados.lightning\n\
@@ -1249,13 +1440,15 @@ mod tests {
             cleanup: "ok".into(),
             cleanup_found: "system_logs:2,crash_reports:0,unused_runtimes:problem".into(),
             theme: "ok".into(),
+            display: "ok".into(),
+            display_found: "Virtual-1:1280x800@60,scale100,modes12".into(),
         };
         assert_eq!(
             r.marker(),
             "terminal=ok browser=running audio=ok daemon=ok bootc=ok first_run=running kde_welcome=absent defaults=ok \
              store=ok flathub=ok sound=ok ask_shortcut=meta+space checkup=ok checkup_findings=none \
              dnd=ok night_light=ok-nocolour cleanup=ok cleanup_found=system_logs:2,crash_reports:0,unused_runtimes:problem \
-             theme=ok"
+             theme=ok display=ok display_found=Virtual-1:1280x800@60,scale100,modes12"
         );
         let hr = mados_api::health::HealthReport {
             schema: 1,

@@ -11,6 +11,7 @@ publish.workspace = true
 mados-core.workspace = true
 mados-api.workspace = true
 mados-audio.workspace = true
+mados-display.workspace = true
 serde_json.workspace = true
 zbus.workspace = true
 async-channel.workspace = true

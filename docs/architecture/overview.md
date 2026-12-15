@@ -63,7 +63,8 @@ are **not** presented as MadOS technology.
 |---|---|---|
 | **mados-core** | implemented | `crates/mados-core`: product metadata, system information, logging, stable names |
 | **mados-audio** | implemented | `crates/mados-audio`: output and input devices, default device, volume, mute and a change watcher through the user's sound server; separate crate so root services and tools (madosctl) never link audio libraries |
-| **mados-api** | implemented | `crates/mados-api`: D-Bus contracts and client proxies; `network` (NetworkManager), `bluetooth` (BlueZ), `display` (sysfs + logind) and `accounts` (AccountsService) clients; `mock-system-services` example for UI work |
+| **mados-display** | implemented | `crates/mados-display`: screens, modes, resolution, refresh rate and scale through KWin's KDE output protocols (Wayland client, bindings generated from the vendored protocol files), with snapshots to go back (ADR-013); used by Settings, mados-ai and madosctl |
+| **mados-api** | implemented | `crates/mados-api`: D-Bus contracts and client proxies; `network` (NetworkManager), `bluetooth` (BlueZ), `display` (backlight via logind) and `accounts` (AccountsService) clients; `mock-system-services` example for UI work |
 | **mados-daemon** (system service; part of *mados-permissions*) | implemented | `services/mados-daemon`: `org.mados.System1`; polkit-checked power actions via logind; bootc status; system part of "Free up space" (ADR-011) |
 | **mados-permissions** | partial | polkit actions in `system/templates/org.mados.system.policy`, enforced in mados-daemon; assistant policy in `services/mados-ai/src/policy.rs` |
 | **mados-ai** | partial (architecture, rule-based provider, opt-in Claude provider) | `services/mados-ai`; see [ADR-003](ADR-003-mados-ai.md) and [ADR-009](ADR-009-ai-brain.md) (AI brain: off by default, user's own Anthropic API key in the keyring, offline rules as fallback) |
@@ -148,7 +149,7 @@ service's own D-Bus API is used directly, which already enforces polkit):
 | Wi-Fi, networking | NetworkManager D-Bus | **done for status, radio and joining networks** (scan, list, connect with password; saved profiles reused): `mados_api::network` is the single client used by Settings and mados-ai (NM polkit applies to the user: `wifi.scan`, `network-control`, `settings.modify.*`) |
 | Bluetooth | BlueZ D-Bus | **done for status, adapter power, search, pairing, connect and forget**: `mados_api::bluetooth`, shared by Settings and mados-ai. BlueZ needs no polkit for these; its D-Bus policy lets the logged-in user call it. For pairing, Settings serves its own `org.bluez.Agent1` (`mados_api::bluetooth::Agent`) on its connection and registers it as a *non-default* agent: BlueZ sends a pairing to the agent of the connection that called `Pair`, so PIN/passkey prompts for pairings started in Settings appear in Settings, while pairings started by remote devices keep going to the desktop's default agent (KDE bluedevil). The agent answers only for the device the user is pairing |
 | Audio | PipeWire (`pipewire-pulse`) | **done for device choice, volume and mute of outputs and inputs**: `mados-audio` uses PipeWire's PulseAudio-compatible client API (libpulse) as the user; WirePlumber stores the chosen defaults and moves streams; profiles and per-app volume stay in KDE |
-| Displays, brightness | sysfs DRM + logind `SetBrightness` | **done for outputs + brightness**: `mados_api::display`, shared by Settings and mados-ai; modes/arrangement belong to the compositor (KWin), later |
+| Displays, brightness | KWin (KDE output protocols), logind `SetBrightness` | **done for resolution, refresh rate, scale and brightness** ([ADR-013](ADR-013-display-modes.md)): `mados-display` reads screens and applies changes through `kde_output_device_v2`/`kde_output_management_v2` as the user, with keep-or-undo in Settings and mados-ai; backlight through `mados_api::display` (logind). Arrangement and rotation stay in KDE |
 | Power, reboot, shutdown | **org.mados.System1** → logind | done |
 | Battery, power mode, idle timeouts | UPower, power-profiles API (tuned-ppd), PowerDevil | **done**: `mados_api::power` reads the battery from UPower, switches profiles through the power-profiles API (its polkit action `org.freedesktop.UPower.PowerProfiles.switch-profile`, allowed for the active session), and writes the user's own PowerDevil idle timeouts (`~/.config/powerdevilrc`, the keys KDE's power module writes) before asking PowerDevil to reload over the session bus; no privileges involved |
 | Updates | **org.mados.System1** → bootc | **done**: status, check, stage, rollback (progress reporting later) |
@@ -194,10 +195,10 @@ hidden and enterprise networks still delegated to KDE),
 **Bluetooth** (BlueZ adapter power; paired devices with connect, disconnect
 and forget; searching for nearby devices and pairing with PIN code, passkey,
 code confirmation and type-on-keyboard prompts; paired devices are trusted so
-they reconnect; advanced options still delegated to KDE), **Display** (connected outputs and preferred
-modes from sysfs; backlight slider through logind `SetBrightness`; Night Light off, sunset to
-sunrise or always on, with a warmth slider previewed live by KWin, ADR-010; modes and
-arrangement still delegated to KDE), **Notifications** (Do Not Disturb on or
+they reconnect; advanced options still delegated to KDE), **Display** (resolution, refresh rate and scale per screen through KWin, each
+change kept only when the user keeps it within 15 seconds, ADR-013; backlight slider through logind `SetBrightness`; Night Light off, sunset to
+sunrise or always on, with a warmth slider previewed live by KWin, ADR-010;
+arrangement and rotation still delegated to KDE), **Notifications** (Do Not Disturb on or
 off, for how long, and turning on automatically for full-screen apps and
 screen sharing, ADR-010; per-app rules still delegated to KDE), **Sound** (choose the output and input device, volume and mute
 of each device via `mados-audio`, updated live as devices come and go;
@@ -253,3 +254,4 @@ target rather than from screenshots. See [testing.md](../development/testing.md)
 - [ADR-010](ADR-010-quiet-and-night-light.md) — Do Not Disturb and Night Light through KDE's own settings and change signal
 - [ADR-011](ADR-011-free-up-space.md) — Free up space: a closed list of safe cleanups, sized first, confirmed with the amounts
 - [ADR-012](ADR-012-afterglow-theme.md) — Afterglow: MadOS's own look from upstream Plasma levers, with a lightning wallpaper
+- [ADR-013](ADR-013-display-modes.md) — Screen resolution and scale through KWin's output protocols, with keep-or-undo

@@ -1,0 +1,19 @@
+[package]
+name = "mados-display"
+description = "MadOS display client: screens, resolution, refresh rate and scale through the compositor's (KWin's) output management protocol"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[dependencies]
+serde.workspace = true
+thiserror.workspace = true
+wayland-client = "0.31"
+wayland-backend = "0.3"
+wayland-scanner = "0.31"
+bitflags = "2"
+
+[dev-dependencies]
+serde_json.workspace = true

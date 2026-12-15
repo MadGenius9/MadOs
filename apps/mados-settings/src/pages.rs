@@ -1518,6 +1518,7 @@ impl WifiList {
 pub fn display() -> gtk::Widget {
     let (root, content) = widgets::page("Display", None);
     let root_fs = std::path::PathBuf::from("/");
+    crate::screens::section(&content);
 
     content.append(
         &gtk::Label::builder()
@@ -1548,28 +1549,14 @@ pub fn display() -> gtk::Widget {
 
     content.append(
         &gtk::Label::builder()
-            .label("Outputs")
-            .xalign(0.0)
-            .css_classes(["heading"])
-            .build(),
-    );
-    let grid = Rc::new(RefCell::new(InfoGrid::new()));
-    content.append(&grid.borrow().grid);
-    let status = widgets::status_label();
-    content.append(&status);
-    content.append(
-        &gtk::Label::builder()
-            .label(format!(
-                "Resolution, scaling and arrangement are not yet implemented in {} Settings.",
-                product_name()
-            ))
+            .label("Arranging several screens, rotating a screen and more are in KDE System Settings.")
             .xalign(0.0)
             .wrap(true)
             .css_classes(["dim-label"])
             .build(),
     );
     let kde = gtk::Button::builder()
-        .label("Open in KDE System Settings")
+        .label("More in KDE System Settings")
         .halign(gtk::Align::Start)
         .sensitive(crate::kde_settings_available())
         .build();
@@ -1579,30 +1566,20 @@ pub fn display() -> gtk::Widget {
             .spawn();
     });
     content.append(&kde);
+    let status = widgets::status_label();
+    content.append(&status);
 
     // Set while the slider shows the value read from sysfs, so that is not
     // sent back as a brightness request.
     let syncing = Rc::new(std::cell::Cell::new(false));
 
-    // Outputs and current brightness (sysfs reads, unprivileged).
+    // Current brightness (sysfs read, unprivileged).
     {
-        let (grid, scale, note, syncing) = (grid.clone(), scale.clone(), note.clone(), syncing.clone());
+        let (scale, note, syncing) = (scale.clone(), note.clone(), syncing.clone());
         let r = root_fs.clone();
         bg::run(
-            move || (mados_api::display::outputs(&r), mados_api::display::backlight(&r)),
-            move |(outs, bl)| {
-                let mut g = grid.borrow_mut();
-                if outs.is_empty() {
-                    g.row("Outputs", "No display connectors found");
-                }
-                for o in &outs {
-                    let state = match (o.connected, &o.preferred_mode) {
-                        (true, Some(m)) => format!("Connected · preferred mode {m}"),
-                        (true, None) => "Connected".to_string(),
-                        (false, _) => "Disconnected".to_string(),
-                    };
-                    g.row(&o.name, &state);
-                }
+            move || mados_api::display::backlight(&r),
+            move |bl| {
                 match bl {
                     Some(b) => {
                         syncing.set(true);

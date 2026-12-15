@@ -45,9 +45,14 @@ Boots an image in QEMU (UEFI) and checks, in order:
                 the MadOS colour scheme in the user's look-and-feel defaults,
                 the Ask button and lightning wallpaper in the layout, and no
                 QML errors from the MadOS packages in plasmashell's log
+     display    MADOS_APPS display=ok: screens through the assistant (ADR-013):
+                a scale change reached KWin and went back on "go back", and a
+                resolution change went back by itself when not kept
+                (ok-one-mode, still a pass, when the screen has one mode)
      askbar     MADOS_APPS ask_shortcut=meta+space, then Meta+Space pressed on
                 the VM's keyboard (QMP send-key) opens the Ask bar: MADOS_ASK
-                opened=ok (ADR-008); screenshot ask-bar.png
+                opened=ok (ADR-008); screenshot ask-bar.png, then Escape and
+                display-settings.png (the Settings Display page)
   4. network    a non-loopback interface with an IPv4 address (guest agent)
   5. screenshot QMP screendump of the display (artifact for humans)
   6. reboot     clean reboot via the guest agent; a second MADOS_BOOT_OK
@@ -81,6 +86,7 @@ APPS_RE = re.compile(r"MADOS_APPS(_NONE)? ([^\r\n]*)\r?\n")
 ASK_RE = re.compile(r"MADOS_ASK(_NONE)? ([^\r\n]*)\r?\n")
 APP_KEYS = ("terminal", "files", "browser", "settings")
 META_SPACE = [{"type": "qcode", "data": "meta_l"}, {"type": "qcode", "data": "spc"}]
+ESCAPE = [{"type": "qcode", "data": "esc"}]
 
 
 # CSI (colours, cursor), OSC (terminal titles, "ESC ] ... BEL|ESC \") and two-byte escapes.
@@ -143,6 +149,14 @@ def ask_bar(cfg: vm.VmConfig, workdir: Path, serial: "Serial", proc: subprocess.
         time.sleep(2)  # let the bar draw
         try:
             detail += f"; screen: {screenshot(cfg, workdir, 'ask-bar')}"
+            # Closing the bar shows what the session check left open.
+            qmp = vm.Qmp(cfg.qmp_sock)
+            try:
+                qmp.execute("send-key", keys=ESCAPE)
+            finally:
+                qmp.close()
+            time.sleep(3)
+            detail += f"; {screenshot(cfg, workdir, 'display-settings').name}"
         except (OSError, TimeoutError, RuntimeError, ConnectionError) as e:
             detail += f"; no screenshot ({e})"
     return ("pass" if ok else "fail"), detail
@@ -373,6 +387,13 @@ def run(ns: argparse.Namespace) -> int:
                 report.add("theme", "skip", "image predates the theme check")
             else:
                 report.add("theme", "pass" if theme == "ok" else "fail", f"theme={theme}")
+            display = res.get("display")
+            if display is None:
+                report.add("display", "skip", "image predates the display check")
+            else:
+                found = res.get("display_found", "?")
+                report.add("display", "pass" if display in ("ok", "ok-one-mode") else "fail",
+                           f"display={display} found={found}")
             shortcut = res.get("ask_shortcut")
             if shortcut is None:
                 report.add("askbar", "skip", "image predates the Ask bar check")
@@ -388,6 +409,7 @@ def run(ns: argparse.Namespace) -> int:
             report.add("services", "skip", why)
             report.add("store", "skip", why)
             report.add("theme", "skip", why)
+            report.add("display", "skip", why)
             report.add("checkup", "skip", why)
             report.add("quiet", "skip", why)
             report.add("cleanup", "skip", why)

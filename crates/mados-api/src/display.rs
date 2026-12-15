@@ -1,9 +1,9 @@
-//! Displays: connected outputs (from sysfs DRM) and built-in backlight.
+//! Displays: the built-in backlight.
 //!
 //! Brightness changes go through systemd-logind's `Session.SetBrightness`,
 //! which lets the user of the active session adjust the backlight without
-//! privileges. Mode and arrangement changes belong to the compositor (KWin
-//! in 0.1) and are not implemented here.
+//! privileges. Screens, resolution and scale belong to the compositor (KWin)
+//! and live in the `mados-display` crate.
 //!
 //! Filesystem reads take a `root` so tests can use a fixture tree.
 
@@ -12,15 +12,6 @@ use std::fs;
 use std::path::Path;
 use zbus::zvariant::OwnedObjectPath;
 use zbus::Connection;
-
-#[derive(Debug, Clone, Default, Deserialize, Serialize, PartialEq)]
-pub struct Output {
-    /// Connector name, e.g. `eDP-1`, `HDMI-A-1`, `Virtual-1`.
-    pub name: String,
-    pub connected: bool,
-    /// First (preferred) mode the connector advertises, e.g. `1920x1080`.
-    pub preferred_mode: Option<String>,
-}
 
 #[derive(Debug, Clone, Default, Deserialize, Serialize, PartialEq)]
 pub struct Backlight {
@@ -52,38 +43,6 @@ impl Backlight {
 
 fn read_trim(path: &Path) -> Option<String> {
     fs::read_to_string(path).ok().map(|s| s.trim().to_string())
-}
-
-/// Connectors of all DRM cards (`/sys/class/drm/cardN-<connector>`), sorted.
-pub fn outputs(root: &Path) -> Vec<Output> {
-    let drm = root.join("sys/class/drm");
-    let Ok(entries) = fs::read_dir(&drm) else {
-        return Vec::new();
-    };
-    let mut outs: Vec<Output> = entries
-        .filter_map(|e| e.ok())
-        .filter_map(|e| {
-            let file = e.file_name().to_string_lossy().into_owned();
-            // "card0-HDMI-A-1" -> "HDMI-A-1"; skip "card0", "renderD128", "version".
-            let rest = file.strip_prefix("card")?;
-            let (num, connector) = rest.split_once('-')?;
-            if num.is_empty() || !num.bytes().all(|b| b.is_ascii_digit()) {
-                return None;
-            }
-            let dir = drm.join(&file);
-            let connected = read_trim(&dir.join("status")).as_deref() == Some("connected");
-            let preferred_mode = read_trim(&dir.join("modes"))
-                .and_then(|m| m.lines().next().map(str::to_string))
-                .filter(|m| !m.is_empty());
-            Some(Output {
-                name: connector.to_string(),
-                connected,
-                preferred_mode,
-            })
-        })
-        .collect();
-    outs.sort_by(|a, b| (!a.connected, &a.name).cmp(&(!b.connected, &b.name)));
-    outs
 }
 
 /// The first backlight device with a usable range, if any.
@@ -139,36 +98,6 @@ mod tests {
         let p = root.join(rel);
         fs::create_dir_all(p.parent().unwrap()).unwrap();
         fs::write(p, s).unwrap();
-    }
-
-    #[test]
-    fn outputs_from_sysfs() {
-        let d = tempfile::tempdir().unwrap();
-        assert!(outputs(d.path()).is_empty());
-        w(d.path(), "sys/class/drm/card0/dev", "226:0\n");
-        w(d.path(), "sys/class/drm/version", "drm 1.1.0\n");
-        w(d.path(), "sys/class/drm/card0-eDP-1/status", "connected\n");
-        w(d.path(), "sys/class/drm/card0-eDP-1/modes", "2880x1800\n1920x1200\n");
-        w(d.path(), "sys/class/drm/card0-HDMI-A-1/status", "disconnected\n");
-        w(d.path(), "sys/class/drm/card0-HDMI-A-1/modes", "");
-        let o = outputs(d.path());
-        assert_eq!(o.len(), 2);
-        assert_eq!(
-            o[0],
-            Output {
-                name: "eDP-1".into(),
-                connected: true,
-                preferred_mode: Some("2880x1800".into())
-            }
-        );
-        assert_eq!(
-            o[1],
-            Output {
-                name: "HDMI-A-1".into(),
-                connected: false,
-                preferred_mode: None
-            }
-        );
     }
 
     #[test]

@@ -14,6 +14,8 @@
 //!   Do Not Disturb → the user's Plasma notification setting
 //!                (`mados_api::dnd`), applied live through KConfig's signal
 //!   Night Light → the user's KWin setting (`mados_api::night_light`)
+//!   screens → the compositor (KWin) through `mados_display`; a change
+//!                returns how to go back, for the keep-or-undo step
 //!   Free up space → `mados_api::cleanup`: the user's trash and caches here,
 //!                as the user; old system logs, crash reports and unused
 //!                runtimes through org.mados.System1.FreeUpSpace (polkit
@@ -34,6 +36,18 @@ use zbus::Connection;
 
 pub type BoxFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
 pub type OpResult = Result<String, String>;
+/// Puts the screens back as they were before a display change.
+pub type Undo = Box<dyn FnOnce() -> Result<(), String> + Send>;
+
+/// A display change the assistant may make to the main screen.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DisplayRequest {
+    Scale(u32),
+    /// One step bigger (true) or smaller in `mados_display::SCALES`.
+    Step(bool),
+    /// 0 × 0 = the screen's recommended resolution.
+    Resolution(u32, u32),
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Power {
@@ -68,6 +82,9 @@ pub trait SystemOps: Send + Sync {
     /// What a cleanup would free (read-only).
     fn cleanup_report(&self) -> BoxFuture<'_, Result<cleanup::Report, String>>;
     fn free_up_space(&self, items: Vec<Item>) -> BoxFuture<'_, OpResult>;
+    fn display_status(&self) -> BoxFuture<'_, OpResult>;
+    /// Makes the change; returns what the screen is now and how to go back.
+    fn change_display(&self, request: DisplayRequest) -> BoxFuture<'_, Result<(String, Undo), String>>;
 }
 
 /// Live implementation against the running system.
@@ -460,6 +477,29 @@ impl SystemOps for LiveOps {
             Err("The system service stopped before the update finished.".into())
         })
     }
+
+    fn display_status(&self) -> BoxFuture<'_, OpResult> {
+        Box::pin(async move {
+            let screens = blocking::unblock(mados_display::screens)
+                .await
+                .map_err(|e| display_error(&e))?;
+            Ok(mados_display::describe(&screens))
+        })
+    }
+
+    fn change_display(&self, request: DisplayRequest) -> BoxFuture<'_, Result<(String, Undo), String>> {
+        Box::pin(async move {
+            blocking::unblock(move || {
+                let screens = mados_display::screens().map_err(|e| display_error(&e))?;
+                let change = display_change(&screens, request)?;
+                let before = mados_display::change(None, &change).map_err(|e| display_error(&e))?;
+                let now = mados_display::screens().map_err(|e| display_error(&e))?;
+                let undo: Undo = Box::new(move || mados_display::restore(&before).map_err(|e| display_error(&e)));
+                Ok((display_now(&now, &change), undo))
+            })
+            .await
+        })
+    }
 }
 
 impl LiveOps {
@@ -646,6 +686,67 @@ pub fn battery_report(root: &Path) -> OpResult {
         Ok("No battery detected. This looks like a desktop or a virtual machine.".into())
     } else {
         Ok(format!("Battery: {}.", parts.join(", ")))
+    }
+}
+
+fn display_error(e: &mados_display::DisplayError) -> String {
+    use mados_display::DisplayError as E;
+    match e {
+        E::NoSession | E::Unsupported => "I can change the screen only in the desktop session.".into(),
+        other => {
+            let mut s = other.to_string();
+            if let Some(c) = s.get_mut(0..1) {
+                c.make_ascii_uppercase();
+            }
+            format!("{s}.")
+        }
+    }
+}
+
+/// The `mados_display` change for `request`, given the screens now.
+pub fn display_change(
+    screens: &[mados_display::Screen],
+    request: DisplayRequest,
+) -> Result<mados_display::Change, String> {
+    use mados_display::Change;
+    Ok(match request {
+        DisplayRequest::Scale(percent) => Change::Scale { percent },
+        DisplayRequest::Resolution(0, 0) => Change::NativeResolution,
+        DisplayRequest::Resolution(width, height) => Change::Resolution { width, height },
+        DisplayRequest::Step(bigger) => {
+            let main = screens
+                .iter()
+                .filter(|s| s.enabled && s.current.is_some())
+                .min_by_key(|s| s.rank())
+                .ok_or("No screen is turned on.")?;
+            let now = main.scale_percent();
+            let percent = mados_display::scale_step(now, bigger).ok_or_else(|| {
+                if bigger {
+                    format!("Everything is already as big as it goes ({now}%).")
+                } else {
+                    format!("Everything is already as small as it goes ({now}%).")
+                }
+            })?;
+            Change::Scale { percent }
+        }
+    })
+}
+
+/// What the main screen is after `change`.
+fn display_now(screens: &[mados_display::Screen], change: &mados_display::Change) -> String {
+    let Some(main) = screens
+        .iter()
+        .filter(|s| s.enabled && s.current.is_some())
+        .min_by_key(|s| s.rank())
+    else {
+        return "The screen changed.".into();
+    };
+    match change {
+        mados_display::Change::Scale { .. } => format!("The screen's scale is now {}%.", main.scale_percent()),
+        _ => format!(
+            "The screen is now {}.",
+            main.current.map(|m| m.resolution()).unwrap_or_default()
+        ),
     }
 }
 

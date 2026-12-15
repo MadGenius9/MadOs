@@ -60,6 +60,12 @@ pub fn capability(intent: &Intent) -> Capability {
         Intent::NightLightStatus => ("display.night_light.status", ReadOnly, true),
         // The user's own compositor setting (KWin's Night Light).
         Intent::SetNightLight { .. } => ("display.night_light.set", Settings, true),
+        Intent::DisplayStatus => ("display.status", ReadOnly, true),
+        // The user's own screens, through the compositor (KWin). After the
+        // confirmation the change is kept only if the user keeps it; it goes
+        // back by itself otherwise.
+        Intent::SetDisplayScale { .. } | Intent::ChangeDisplayScale { .. } => ("display.scale.set", Settings, true),
+        Intent::SetResolution { .. } => ("display.resolution.set", Settings, true),
         // Fetches metadata only; authorized by polkit updates.check.
         Intent::CheckUpdates => ("updates.check", ReadOnly, true),
         // Admin authentication again in mados-daemon (polkit updates.apply).
@@ -119,6 +125,16 @@ mod tests {
         );
         assert_eq!(decide(&Intent::DoNotDisturbStatus), Decision::Execute);
         assert_eq!(decide(&Intent::NightLightStatus), Decision::Execute);
+        assert_eq!(decide(&Intent::DisplayStatus), Decision::Execute);
+        assert_eq!(decide(&Intent::SetDisplayScale { percent: 150 }), Decision::Confirm);
+        assert_eq!(decide(&Intent::ChangeDisplayScale { bigger: true }), Decision::Confirm);
+        assert_eq!(
+            decide(&Intent::SetResolution {
+                width: 1920,
+                height: 1080
+            }),
+            Decision::Confirm
+        );
         assert_eq!(
             decide(&Intent::SetDoNotDisturb {
                 enabled: true,
@@ -181,6 +197,10 @@ mod tests {
             Intent::SetNightLight {
                 mode: crate::intent::NightLightMode::Off,
             },
+            Intent::DisplayStatus,
+            Intent::SetDisplayScale { percent: 200 },
+            Intent::ChangeDisplayScale { bigger: false },
+            Intent::SetResolution { width: 0, height: 0 },
             Intent::CheckUpdates,
             Intent::InstallUpdate,
             Intent::CleanupStatus,
