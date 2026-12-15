@@ -107,6 +107,12 @@ fn status_question(t: &str) -> Option<Intent> {
     if is_night_light_phrase(t) {
         return Some(Intent::NightLightStatus);
     }
+    if has_any(
+        t,
+        &["resolution", "refresh rate", "scaling", "display scale", "screen scale"],
+    ) {
+        return Some(Intent::DisplayStatus);
+    }
     if t.contains("bluetooth") || t.contains("devices") {
         return Some(Intent::BluetoothStatus);
     }
@@ -270,6 +276,108 @@ fn night_light(t: &str) -> Option<Intent> {
         NightLightMode::AlwaysOn
     };
     Some(Intent::SetNightLight { mode })
+}
+
+/// "1920x1080", "1920 × 1080" anywhere in the text.
+fn size_in(t: &str) -> Option<(u32, u32)> {
+    let words: Vec<&str> = t.split_whitespace().collect();
+    let joined = words.join("");
+    let cleaned: String = joined.replace('×', "x");
+    cleaned.match_indices('x').find_map(|(i, _)| {
+        let w: String = cleaned[..i].chars().rev().take_while(|c| c.is_ascii_digit()).collect();
+        let w: String = w.chars().rev().collect();
+        let h: String = cleaned[i + 1..].chars().take_while(|c| c.is_ascii_digit()).collect();
+        let (w, h): (u32, u32) = (w.parse().ok()?, h.parse().ok()?);
+        (w >= 320 && h >= 200).then_some((w, h))
+    })
+}
+
+/// Screens: "set the resolution to 1920x1080", "use the recommended
+/// resolution", "scale 150%", "make the text bigger", "everything is too
+/// big".
+fn display(t: &str) -> Option<Intent> {
+    let screen_words = has_any(t, &["resolution", "screen", "display", "monitor"]);
+    if let Some((width, height)) = size_in(t) {
+        return Some(Intent::SetResolution { width, height });
+    }
+    if t.contains("resolution") || (screen_words && has_any(t, &["blurry", "fuzzy"])) {
+        let shorthand = [
+            ("4k", (3840, 2160)),
+            ("2160p", (3840, 2160)),
+            ("1440p", (2560, 1440)),
+            ("1080p", (1920, 1080)),
+            ("full hd", (1920, 1080)),
+            ("720p", (1280, 720)),
+        ];
+        if let Some((_, (width, height))) = shorthand.iter().find(|(w, _)| t.contains(w)) {
+            return Some(Intent::SetResolution {
+                width: *width,
+                height: *height,
+            });
+        }
+        if has_any(
+            t,
+            &[
+                "recommended",
+                "native",
+                "best",
+                "default",
+                "normal",
+                "right",
+                "correct",
+                "blurry",
+                "fuzzy",
+                "sharp",
+            ],
+        ) {
+            return Some(Intent::SetResolution { width: 0, height: 0 });
+        }
+        return None;
+    }
+    if has_any(t, &["scale", "scaling", "zoom"]) && screen_words || has_any(t, &["display scale", "screen scale"]) {
+        if has_any(t, &["normal", "reset", "default"]) {
+            return Some(Intent::SetDisplayScale { percent: 100 });
+        }
+        if let Some(percent) = first_number(t) {
+            return Some(Intent::SetDisplayScale { percent });
+        }
+    }
+    let subject = has_any(
+        t,
+        &[
+            "text",
+            "font",
+            "everything",
+            "things",
+            "icons",
+            "letters",
+            "words",
+            "screen",
+            "display",
+            "windows",
+        ],
+    );
+    if !subject {
+        return None;
+    }
+    if has_any(
+        t,
+        &[
+            "bigger",
+            "larger",
+            "too small",
+            "hard to read",
+            "can't read",
+            "cant read",
+            "tiny",
+        ],
+    ) {
+        return Some(Intent::ChangeDisplayScale { bigger: true });
+    }
+    if has_any(t, &["smaller", "too big", "too large", "huge", "fit more"]) {
+        return Some(Intent::ChangeDisplayScale { bigger: false });
+    }
+    None
 }
 
 /// "What's wrong with my computer?", "Run a health check", "Is my laptop OK?"
@@ -442,6 +550,9 @@ pub fn parse(input: &str) -> Option<Intent> {
         return Some(intent);
     }
     if let Some(intent) = night_light(t) {
+        return Some(intent);
+    }
+    if let Some(intent) = display(t) {
         return Some(intent);
     }
 
@@ -931,6 +1042,50 @@ mod tests {
             Some(Intent::SetBrightness { percent: 40 }),
             "brightness unaffected"
         );
+    }
+
+    #[test]
+    fn screens() {
+        let res = |width, height| Some(Intent::SetResolution { width, height });
+        assert_eq!(p("set the resolution to 1920x1080"), res(1920, 1080));
+        assert_eq!(p("change my screen to 1280 × 800"), res(1280, 800));
+        assert_eq!(p("use 1080p resolution"), res(1920, 1080));
+        assert_eq!(p("use the recommended resolution"), res(0, 0));
+        assert_eq!(p("my screen looks blurry"), res(0, 0));
+        assert_eq!(p("what's my screen resolution"), Some(Intent::DisplayStatus));
+        assert_eq!(p("what is the refresh rate"), Some(Intent::DisplayStatus));
+        assert_eq!(
+            p("set display scale to 150%"),
+            Some(Intent::SetDisplayScale { percent: 150 })
+        );
+        assert_eq!(
+            p("scale the screen to 200"),
+            Some(Intent::SetDisplayScale { percent: 200 })
+        );
+        assert_eq!(
+            p("reset the screen scaling"),
+            Some(Intent::SetDisplayScale { percent: 100 })
+        );
+        assert_eq!(
+            p("make the text bigger"),
+            Some(Intent::ChangeDisplayScale { bigger: true })
+        );
+        assert_eq!(
+            p("the text is too small"),
+            Some(Intent::ChangeDisplayScale { bigger: true })
+        );
+        assert_eq!(
+            p("make everything smaller"),
+            Some(Intent::ChangeDisplayScale { bigger: false })
+        );
+        assert_eq!(p("make the volume louder"), None, "not the screen");
+        assert_eq!(
+            p("open display settings"),
+            Some(Intent::OpenSettings {
+                page: SettingsPage::Display
+            })
+        );
+        assert_eq!(p("set brightness to 40"), Some(Intent::SetBrightness { percent: 40 }));
     }
 
     #[test]

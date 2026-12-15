@@ -11,6 +11,7 @@ mod health;
 mod night_light;
 mod notifications;
 mod pages;
+mod screens;
 mod sound;
 mod storage;
 mod widgets;

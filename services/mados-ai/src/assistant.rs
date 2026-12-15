@@ -1,7 +1,7 @@
 //! The assistant pipeline: text → provider → intent → policy → (confirm) → ops.
 
 use crate::intent::{CleanupItem, Intent, NightLightMode, SettingsPage};
-use crate::ops::{Power, SystemOps};
+use crate::ops::{DisplayRequest, Power, SystemOps, Undo};
 use crate::policy::{self, Decision};
 use crate::provider::Provider;
 use mados_api::health::Fix;
@@ -29,12 +29,25 @@ struct Pending {
     created: Instant,
 }
 
+/// A display change waiting to be kept. Without "keep" it goes back by
+/// itself after [`mados_display::KEEP_SECONDS`].
+struct Keep {
+    owner: String,
+    /// Taken when the change goes back.
+    undo: Option<Undo>,
+}
+
+type Keeps = Arc<Mutex<HashMap<String, Keep>>>;
+
 pub struct Assistant<O: SystemOps> {
     provider: RwLock<Arc<dyn Provider>>,
     /// Why the provider last failed to answer (the rules answered instead).
     last_problem: Mutex<Option<String>>,
     ops: O,
     pending: Mutex<HashMap<String, Pending>>,
+    keeps: Keeps,
+    /// How long a display change waits to be kept.
+    keep_for: Duration,
     next_id: AtomicU64,
 }
 
@@ -118,6 +131,21 @@ pub fn confirmation_prompt(intent: &Intent) -> String {
                 mados_api::cleanup::join_and(&actions)
             )
         }
+        Intent::SetDisplayScale { percent } => format!(
+            "Change the screen's scale to {percent}%? Text, apps and everything else change size. You can go back afterwards."
+        ),
+        Intent::ChangeDisplayScale { bigger: true } => {
+            "Make text and everything else on the screen bigger? You can go back afterwards.".into()
+        }
+        Intent::ChangeDisplayScale { bigger: false } => {
+            "Make text and everything else on the screen smaller? You can go back afterwards.".into()
+        }
+        Intent::SetResolution { width: 0, height: 0 } => {
+            "Switch the screen to its recommended resolution? You can go back afterwards.".into()
+        }
+        Intent::SetResolution { width, height } => format!(
+            "Change the screen resolution to {width} × {height}? You can go back afterwards."
+        ),
         Intent::InstallUpdate => {
             "Download and install the system update? It takes effect after a restart; the current version is kept for rollback.".into()
         }
@@ -146,8 +174,16 @@ impl<O: SystemOps> Assistant<O> {
             last_problem: Mutex::new(None),
             ops,
             pending: Mutex::new(HashMap::new()),
+            keeps: Arc::default(),
+            keep_for: Duration::from_secs(mados_display::KEEP_SECONDS),
             next_id: AtomicU64::new(1),
         }
+    }
+
+    /// Shorter keep time, for tests.
+    pub fn with_keep_time(mut self, keep_for: Duration) -> Self {
+        self.keep_for = keep_for;
+        self
     }
 
     fn provider(&self) -> Arc<dyn Provider> {
@@ -247,7 +283,7 @@ impl<O: SystemOps> Assistant<O> {
             Decision::Confirm if matches!(intent, Intent::FreeUpSpace { .. }) => {
                 self.offer_cleanup(owner, &intent).await
             }
-            Decision::Execute => self.execute(&intent).await,
+            Decision::Execute => self.execute(owner, &intent).await,
             Decision::Confirm => {
                 let prompt = confirmation_prompt(&intent);
                 let id = self.hold(owner, intent);
@@ -368,8 +404,68 @@ impl<O: SystemOps> Assistant<O> {
         }
     }
 
+    /// Makes a display change, then asks to keep it. Unless the caller keeps
+    /// it within `keep_for`, it goes back by itself: a resolution the screen
+    /// cannot show must never leave the user stuck.
+    async fn change_display(&self, owner: &str, cap: &str, request: DisplayRequest) -> AssistantReply {
+        let (now, undo) = match self.ops.change_display(request).await {
+            Ok(r) => r,
+            Err(e) => return reply(ReplyStatus::Error, Some(cap), None, e),
+        };
+        let id = self.next_id.fetch_add(1, Ordering::Relaxed).to_string();
+        self.keeps.lock().unwrap().insert(
+            id.clone(),
+            Keep {
+                owner: owner.to_string(),
+                undo: Some(undo),
+            },
+        );
+        let (keeps, timer_id, wait) = (self.keeps.clone(), id.clone(), self.keep_for);
+        std::thread::spawn(move || {
+            std::thread::sleep(wait);
+            let undo = keeps.lock().unwrap().get_mut(&timer_id).and_then(|k| k.undo.take());
+            if let Some(undo) = undo {
+                match undo() {
+                    Ok(()) => log_info!("display change not kept; went back"),
+                    Err(e) => log_warn!("display change not kept; going back failed: {e}"),
+                }
+            }
+        });
+        let secs = self.keep_for.as_secs().max(1);
+        reply(
+            ReplyStatus::NeedsConfirmation,
+            Some(cap),
+            Some(id),
+            format!("{now} Keep it? Confirm to keep it, or it goes back in {secs} seconds."),
+        )
+    }
+
+    /// Keeps a display change (`Some` when `request_id` is one of the
+    /// caller's display changes).
+    fn keep(&self, owner: &str, request_id: &str) -> Option<AssistantReply> {
+        let mut keeps = self.keeps.lock().unwrap();
+        if keeps.get(request_id)?.owner != owner {
+            return None;
+        }
+        let k = keeps.remove(request_id)?;
+        Some(if k.undo.is_some() {
+            log_info!("user kept the display change");
+            reply(ReplyStatus::Done, Some("display.keep"), None, "Kept.")
+        } else {
+            reply(
+                ReplyStatus::Error,
+                Some("display.keep"),
+                None,
+                "Too late: the screen already went back to how it was.",
+            )
+        })
+    }
+
     /// Confirms a pending request. Only the caller that created it may confirm.
     pub async fn confirm(&self, owner: &str, request_id: &str) -> AssistantReply {
+        if let Some(r) = self.keep(owner, request_id) {
+            return r;
+        }
         let intent = {
             let mut pending = self.pending.lock().unwrap();
             match pending.get(request_id) {
@@ -385,7 +481,7 @@ impl<O: SystemOps> Assistant<O> {
         match intent {
             Some(intent) => {
                 log_info!("user confirmed {}", policy::capability(&intent).id);
-                self.execute(&intent).await
+                self.execute(owner, &intent).await
             }
             None => reply(
                 ReplyStatus::Error,
@@ -397,6 +493,20 @@ impl<O: SystemOps> Assistant<O> {
     }
 
     pub fn cancel(&self, owner: &str, request_id: &str) -> bool {
+        {
+            let mut keeps = self.keeps.lock().unwrap();
+            if keeps.get(request_id).is_some_and(|k| k.owner == owner) {
+                // "Go back" now; off the caller's thread, like the timer.
+                if let Some(undo) = keeps.remove(request_id).and_then(|k| k.undo) {
+                    std::thread::spawn(move || {
+                        if let Err(e) = undo() {
+                            log_warn!("going back from a display change failed: {e}");
+                        }
+                    });
+                }
+                return true;
+            }
+        }
         let mut pending = self.pending.lock().unwrap();
         if pending.get(request_id).is_some_and(|p| p.owner == owner) {
             pending.remove(request_id);
@@ -406,8 +516,17 @@ impl<O: SystemOps> Assistant<O> {
         }
     }
 
-    async fn execute(&self, intent: &Intent) -> AssistantReply {
+    async fn execute(&self, owner: &str, intent: &Intent) -> AssistantReply {
         let cap = policy::capability(intent);
+        let display = match intent {
+            Intent::SetDisplayScale { percent } => Some(DisplayRequest::Scale(*percent)),
+            Intent::ChangeDisplayScale { bigger } => Some(DisplayRequest::Step(*bigger)),
+            Intent::SetResolution { width, height } => Some(DisplayRequest::Resolution(*width, *height)),
+            _ => None,
+        };
+        if let Some(request) = display {
+            return self.change_display(owner, cap.id, request).await;
+        }
         let result = match intent {
             Intent::SystemInfo => self.ops.system_info().await,
             Intent::BatteryStatus => self.ops.battery().await,
@@ -432,6 +551,7 @@ impl<O: SystemOps> Assistant<O> {
             Intent::NightLightStatus => self.ops.night_light_status().await,
             Intent::SetNightLight { mode } => self.ops.set_night_light(*mode).await,
             Intent::FreeUpSpace { items } => self.ops.free_up_space(items.clone()).await,
+            Intent::DisplayStatus => self.ops.display_status().await,
             // Policy never routes these here; fail closed if it ever does.
             _ => Err("not executable".into()),
         };
@@ -591,6 +711,18 @@ pub(crate) mod tests {
             let ids: Vec<&str> = items.iter().map(|i| i.id()).collect();
             self.log(&format!("free {}", ids.join(",")))
         }
+        fn display_status(&self) -> BoxFuture<'_, OpResult> {
+            self.log("display-status")
+        }
+        fn change_display(&self, request: DisplayRequest) -> BoxFuture<'_, Result<(String, Undo), String>> {
+            self.0.lock().unwrap().push(format!("display {request:?}"));
+            let log = self.0.clone();
+            let undo: Undo = Box::new(move || {
+                log.lock().unwrap().push("display undo".into());
+                Ok(())
+            });
+            Box::pin(async move { Ok(("The screen's scale is now 125%.".to_string(), undo)) })
+        }
     }
 
     fn assistant() -> (Assistant<FakeOps>, FakeOps) {
@@ -674,6 +806,64 @@ pub(crate) mod tests {
             zbus::block_on(a.confirm(":1.1", &r.request_id.unwrap()));
             assert_eq!(calls(&ops).last().unwrap(), call);
         }
+    }
+
+    /// Asks `text`, confirms it, and returns the keep-or-undo reply.
+    fn change_screen(a: &Assistant<FakeOps>, ops: &FakeOps, text: &str, call: &str) -> AssistantReply {
+        let r = zbus::block_on(a.ask(":1.1", text));
+        assert_eq!(r.status, ReplyStatus::NeedsConfirmation, "{text}");
+        assert!(r.message.contains("You can go back"), "{}", r.message);
+        assert!(calls(ops).is_empty(), "nothing runs before confirmation");
+        let r = zbus::block_on(a.confirm(":1.1", &r.request_id.unwrap()));
+        assert_eq!(calls(ops), [call]);
+        assert_eq!(r.status, ReplyStatus::NeedsConfirmation, "then asks to keep it");
+        assert!(r.message.contains("Keep it?"), "{}", r.message);
+        r
+    }
+
+    #[test]
+    fn display_changes_are_kept_only_when_kept() {
+        let (a, ops) = assistant();
+        assert_eq!(
+            zbus::block_on(a.ask(":1.1", "what's my screen resolution")).status,
+            ReplyStatus::Done
+        );
+        assert_eq!(calls(&ops), ["display-status"]);
+        ops.0.lock().unwrap().clear();
+
+        // Kept: nothing goes back.
+        let a = a.with_keep_time(Duration::from_millis(200));
+        let r = change_screen(&a, &ops, "make the text bigger", "display Step(true)");
+        let keep_id = r.request_id.unwrap();
+        assert_eq!(
+            zbus::block_on(a.confirm(":1.2", &keep_id)).status,
+            ReplyStatus::Error,
+            "only the caller keeps it"
+        );
+        let kept = zbus::block_on(a.confirm(":1.1", &keep_id));
+        assert_eq!((kept.status, kept.message.as_str()), (ReplyStatus::Done, "Kept."));
+        std::thread::sleep(Duration::from_millis(400));
+        assert_eq!(calls(&ops), ["display Step(true)"]);
+
+        // Not kept in time: goes back by itself; keeping later is too late.
+        ops.0.lock().unwrap().clear();
+        let r = change_screen(&a, &ops, "use the recommended resolution", "display Resolution(0, 0)");
+        std::thread::sleep(Duration::from_millis(400));
+        assert_eq!(calls(&ops), ["display Resolution(0, 0)", "display undo"]);
+        let late = zbus::block_on(a.confirm(":1.1", &r.request_id.unwrap()));
+        assert!(late.message.contains("Too late"), "{}", late.message);
+
+        // Cancel goes back at once.
+        ops.0.lock().unwrap().clear();
+        let r = change_screen(&a, &ops, "set display scale to 150%", "display Scale(150)");
+        assert!(a.cancel(":1.1", &r.request_id.unwrap()));
+        std::thread::sleep(Duration::from_millis(100));
+        assert_eq!(calls(&ops), ["display Scale(150)", "display undo"]);
+        std::thread::sleep(Duration::from_millis(300));
+        assert_eq!(calls(&ops).len(), 2, "the timer does not go back twice");
+
+        let r = zbus::block_on(a.ask(":1.1", "set display scale to 900%"));
+        assert_eq!(r.status, ReplyStatus::NotUnderstood, "{}", r.message);
     }
 
     #[test]

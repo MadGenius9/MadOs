@@ -342,6 +342,32 @@ pub fn intent_schema() -> Value {
                 }),
             )],
         ),
+        variant(
+            "display_status",
+            "The screen's resolution, refresh rate and scale (how big things are).",
+            &[],
+        ),
+        variant(
+            "set_display_scale",
+            "Set the main screen's scale: how big text, apps and everything else are. 100 is normal size.",
+            &[(
+                "percent",
+                json!({"type": "integer", "description": format!("scale in percent, {} to {}, usually a multiple of 25", mados_display::MIN_SCALE, mados_display::MAX_SCALE)}),
+            )],
+        ),
+        variant(
+            "change_display_scale",
+            "Make text and everything on the screen one step bigger or smaller (text too small, hard to read, things too big).",
+            &[("bigger", json!({"type": "boolean", "description": "true for bigger"}))],
+        ),
+        variant(
+            "set_resolution",
+            "Change the main screen's resolution. Use 0 and 0 for the screen's recommended (native) resolution, e.g. when the screen looks blurry.",
+            &[
+                ("width", json!({"type": "integer", "description": "width in pixels, or 0"})),
+                ("height", json!({"type": "integer", "description": "height in pixels, or 0"})),
+            ],
+        ),
         variant("check_updates", "Check whether a system update is available.", &[]),
         variant(
             "cleanup_status",
@@ -447,6 +473,13 @@ mod tests {
             Intent::SetNightLight {
                 mode: crate::intent::NightLightMode::Schedule,
             },
+            Intent::DisplayStatus,
+            Intent::SetDisplayScale { percent: 150 },
+            Intent::ChangeDisplayScale { bigger: true },
+            Intent::SetResolution {
+                width: 1920,
+                height: 1080,
+            },
             Intent::CheckUpdates,
             Intent::InstallUpdate,
             Intent::CleanupStatus,
@@ -488,6 +521,10 @@ mod tests {
                 | Intent::SetDoNotDisturb { .. }
                 | Intent::NightLightStatus
                 | Intent::SetNightLight { .. }
+                | Intent::DisplayStatus
+                | Intent::SetDisplayScale { .. }
+                | Intent::ChangeDisplayScale { .. }
+                | Intent::SetResolution { .. }
                 | Intent::CheckUpdates
                 | Intent::InstallUpdate
                 | Intent::CleanupStatus

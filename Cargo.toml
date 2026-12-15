@@ -4,6 +4,7 @@ members = [
     "crates/mados-core",
     "crates/mados-api",
     "crates/mados-audio",
+    "crates/mados-display",
     "services/mados-daemon",
     "services/mados-ai",
     "apps/madosctl",
@@ -25,6 +26,7 @@ publish = false
 mados-core = { path = "crates/mados-core" }
 mados-api = { path = "crates/mados-api" }
 mados-audio = { path = "crates/mados-audio" }
+mados-display = { path = "crates/mados-display" }
 mados-ai = { path = "services/mados-ai" }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
