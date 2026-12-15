@@ -7,8 +7,11 @@
   the screen, changing and restoring the scale through the protocol;
   Settings' Display page and the Ask bar changing the scale, keeping it,
   and going back by themselves after 15 seconds. Changing the resolution is
-  unit-tested; the virtual KWin offers one mode only, so it is checked in
-  the VM smoke test (`display=ok`).
+  unit-tested and **verified in a VM** (CI run #99 on PR 21, full smoke
+  test passed): through the assistant a scale change reached KWin and went
+  back on Cancel, and a resolution change (1280 × 800 to another of the 26
+  modes QEMU's screen offers) went back by itself when it was not kept
+  (`display=ok`); the screenshot shows the Settings Display page.
 - **Date:** 2026-12-15
 
 ## Context
