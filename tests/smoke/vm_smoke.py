@@ -41,6 +41,10 @@ Boots an image in QEMU (UEFI) and checks, in order:
                 runtimes under its sandbox (cleanup_found=… for humans), and the
                 assistant emptied a trash holding a test file after confirming
                 (ok-trash-skipped, still a pass, when the trash held other files)
+     theme      MADOS_APPS theme=ok: Plasma applied the desktop look (ADR-012):
+                the MadOS colour scheme in the user's look-and-feel defaults,
+                the Ask button and lightning wallpaper in the layout, and no
+                QML errors from the MadOS packages in plasmashell's log
      askbar     MADOS_APPS ask_shortcut=meta+space, then Meta+Space pressed on
                 the VM's keyboard (QMP send-key) opens the Ask bar: MADOS_ASK
                 opened=ok (ADR-008); screenshot ask-bar.png
@@ -364,6 +368,11 @@ def run(ns: argparse.Namespace) -> int:
                 found = res.get("cleanup_found", "?")
                 report.add("cleanup", "pass" if cleanup in ("ok", "ok-trash-skipped") else "fail",
                            f"cleanup={cleanup} found={found}")
+            theme = res.get("theme")
+            if theme is None:
+                report.add("theme", "skip", "image predates the theme check")
+            else:
+                report.add("theme", "pass" if theme == "ok" else "fail", f"theme={theme}")
             shortcut = res.get("ask_shortcut")
             if shortcut is None:
                 report.add("askbar", "skip", "image predates the Ask bar check")
@@ -378,6 +387,7 @@ def run(ns: argparse.Namespace) -> int:
             report.add("defaults", "skip", why)
             report.add("services", "skip", why)
             report.add("store", "skip", why)
+            report.add("theme", "skip", why)
             report.add("checkup", "skip", why)
             report.add("quiet", "skip", why)
             report.add("cleanup", "skip", why)

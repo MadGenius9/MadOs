@@ -28,6 +28,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT / "scripts"))
 import product as productlib  # noqa: E402
+import theme as themelib  # noqa: E402
 
 BINARIES = {
     # name in bin-dir -> install path
@@ -82,11 +83,6 @@ def osr_quote(value: str) -> str:
     """Quote a value for os-release (shell-compatible double quotes)."""
     escaped = re.sub(r'([\\"`$])', r"\\\1", value)
     return f'"{escaped}"'
-
-
-def hex_to_rgb(colour: str) -> str:
-    c = colour.lstrip("#")
-    return ",".join(str(int(c[i : i + 2], 16)) for i in (0, 2, 4))
 
 
 def render_png(svg: Path, png: Path, width: int, height: int) -> bool:
@@ -255,72 +251,9 @@ X-KDE-Shortcuts={ASK_SHORTCUT}
     policy = policy.replace("@VENDOR@", vendor).replace("@VENDOR_URL@", data["vendor"]["url"])
     write(dest, "usr/share/polkit-1/actions/org.mados.system.policy", policy)
 
-    # Wallpaper package (Plasma) and look-and-feel defaults.
-    wp = f"usr/share/wallpapers/{name}"
-    wp_meta = {
-        "KPlugin": {
-            "Id": name,
-            "Name": name,
-            "Authors": [{"Name": vendor}],
-            "License": "CC0-1.0",
-        }
-    }
-    write(dest, f"{wp}/metadata.json", json.dumps(wp_meta, indent=2) + "\n")
-    wall_svg = assets / branding["wallpaper"]
-    if render_png(wall_svg, dest / wp / "contents/images/3840x2160.png", 3840, 2160):
-        render_png(wall_svg, dest / wp / "contents/screenshot.png", 400, 225)
-    else:
-        (dest / wp / "contents/images").mkdir(parents=True, exist_ok=True)
-        shutil.copy2(wall_svg, dest / wp / "contents/images/3840x2160.svg")
-        notes.append("rsvg-convert not found: wallpaper staged as SVG")
+    # The desktop look: colours, fonts, wallpapers, layout (ADR-012).
+    themelib.stage(dest, data, write, render_png, ASK_SHORTCUT, notes)
 
-    lnf_id = "org.mados.desktop"
-    lnf = f"usr/share/plasma/look-and-feel/{lnf_id}"
-    lnf_meta = {
-        "KPackageStructure": "Plasma/LookAndFeel",
-        "KPlugin": {
-            "Id": lnf_id,
-            "Name": name,
-            "Description": f"{name} defaults",
-            "Authors": [{"Name": vendor}],
-            "License": "Apache-2.0",
-            "Version": version,
-            "Website": urls["home"],
-        },
-    }
-    write(dest, f"{lnf}/metadata.json", json.dumps(lnf_meta, indent=2) + "\n")
-    accent = hex_to_rgb(branding["accent"])
-    write(
-        dest,
-        f"{lnf}/contents/defaults",
-        f"""[kdeglobals][KDE]
-widgetStyle=Breeze
-
-[kdeglobals][General]
-ColorScheme=BreezeDark
-AccentColor={accent}
-
-[plasmarc][Theme]
-name=default
-
-[Wallpaper]
-Image={name}
-""",
-    )
-    # MadOS desktop defaults live in their own XDG config dir under /usr
-    # (immutable, updated with the image) instead of overwriting files that
-    # Fedora ships in /etc/xdg. Plasma sources the env script at session start.
-    write(
-        dest,
-        "usr/share/mados/xdg/kdeglobals",
-        f"""# Generated from product/product.toml. Users can override in ~/.config.
-[KDE]
-LookAndFeelPackage={lnf_id}
-
-[General]
-AccentColor={accent}
-""",
-    )
     # KDE's Welcome Center ("Welcome to Fedora!") would open next to the
     # MadOS first-run window at first login. Its kded module autostarts it;
     # kded (KF6 too) reads module settings from kded5rc. Still in the menu.

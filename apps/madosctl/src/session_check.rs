@@ -22,6 +22,11 @@
 //! unused), and the assistant must empty a trash holding only a test file,
 //! after confirming. A trash with anything else in it is left alone.
 //!
+//! The desktop look (ADR-012) is checked from what Plasma made of it: the
+//! look-and-feel defaults it copied for the user (colour scheme), the layout
+//! its script created (Ask button, lightning wallpaper) and plasmashell's log
+//! (no QML errors from the MadOS packages).
+//!
 //! Then it checks the Ask bar's global shortcut end to end: the smoke test
 //! presses Meta+Space on the VM's virtual keyboard once it sees `MADOS_APPS`,
 //! and this check waits for the bar (`org.mados.Ask`) to claim its bus name.
@@ -63,6 +68,7 @@ const APPS: &[(&str, &str, &[&str], &str)] = &[
 const STORE: (&str, &str) = (mados_core::store::DISCOVER, "org.kde.discover");
 const FLATPAK: &str = "/usr/bin/flatpak";
 const WPCTL: &str = "/usr/bin/wpctl";
+const JOURNALCTL: &str = "/usr/bin/journalctl";
 /// Process names (`/proc/<pid>/comm`) of the first-login welcome windows.
 const FIRST_RUN_COMM: &str = "mados-first-run";
 const KDE_WELCOME_COMM: &str = "plasma-welcome";
@@ -169,6 +175,10 @@ pub struct Report {
     /// (file counts) or `ITEM:problem`.
     #[serde(default)]
     pub cleanup_found: String,
+    /// The desktop look as Plasma applied it: "ok", or what is missing
+    /// (`no-colours`, `no-askbutton`, `no-lightning`, `qml-errors-N`).
+    #[serde(default)]
+    pub theme: String,
 }
 
 /// Result of the Ask bar key-press check.
@@ -212,6 +222,7 @@ impl Report {
             ("night_light", &self.night_light),
             ("cleanup", &self.cleanup),
             ("cleanup_found", &self.cleanup_found),
+            ("theme", &self.theme),
         ] {
             if !v.is_empty() {
                 parts.push(format!("{k}={v}"));
@@ -732,6 +743,80 @@ pub fn defaults_status(environ: &[u8]) -> String {
     }
 }
 
+/// The desktop look from the user's Plasma files: `kdedefaults_globals` is
+/// `~/.config/kdedefaults/kdeglobals` (look-and-feel defaults Plasma copied
+/// at login), `appletsrc` the desktop layout, `shell_log` plasmashell's
+/// messages this boot.
+pub fn theme_status(scheme: &str, kdedefaults_globals: &str, appletsrc: &str, shell_log: &str) -> String {
+    use mados_core::names::{THEME_ASK_APPLET, THEME_LOOK_AND_FEEL, THEME_WALLPAPER_PLUGIN};
+    let mut problems = Vec::new();
+    if !kdedefaults_globals
+        .lines()
+        .any(|l| l.trim() == format!("ColorScheme={scheme}"))
+    {
+        problems.push("no-colours".to_string());
+    }
+    if !appletsrc
+        .lines()
+        .any(|l| l.trim() == format!("plugin={THEME_ASK_APPLET}"))
+    {
+        problems.push("no-askbutton".to_string());
+    }
+    if !appletsrc
+        .lines()
+        .any(|l| l.trim() == format!("wallpaperplugin={THEME_WALLPAPER_PLUGIN}"))
+    {
+        problems.push("no-lightning".to_string());
+    }
+    let errors = shell_log
+        .lines()
+        .filter(|l| {
+            [THEME_ASK_APPLET, THEME_WALLPAPER_PLUGIN, THEME_LOOK_AND_FEEL]
+                .iter()
+                .any(|id| l.contains(&format!("/{id}/")))
+                && l.contains(".qml")
+        })
+        .count();
+    if errors > 0 {
+        problems.push(format!("qml-errors-{errors}"));
+    }
+    if problems.is_empty() {
+        "ok".into()
+    } else {
+        problems.join(",")
+    }
+}
+
+fn check_theme() -> String {
+    let Some(home) = std::env::var_os("HOME").map(PathBuf::from) else {
+        return "no-home".into();
+    };
+    let read = |rel: &str| std::fs::read_to_string(home.join(rel)).unwrap_or_default();
+    let log = Command::new(JOURNALCTL)
+        .args(["--user", "-b", "-o", "cat", "--no-pager", "_COMM=plasmashell"])
+        .stderr(Stdio::null())
+        .output()
+        .map(|o| String::from_utf8_lossy(&o.stdout).into_owned())
+        .unwrap_or_default();
+    let status = theme_status(
+        &mados_core::Product::load().colour_scheme_id(),
+        &read(".config/kdedefaults/kdeglobals"),
+        &read(".config/plasma-org.kde.plasma.desktop-appletsrc"),
+        &log,
+    );
+    // Show what went wrong in the boot log (the VM smoke test's only view).
+    if status.contains("qml-errors") {
+        for l in log
+            .lines()
+            .filter(|l| l.contains("/org.mados.") && l.contains(".qml"))
+            .take(10)
+        {
+            println!("theme: {l}");
+        }
+    }
+    status
+}
+
 fn check_defaults(uid: u32) -> String {
     match find_process(Path::new("/proc"), PLASMASHELL_COMM, uid) {
         None => "no-plasmashell".into(),
@@ -849,10 +934,11 @@ pub fn run(args: &[&str]) -> i32 {
         night_light,
         cleanup,
         cleanup_found,
+        theme: check_theme(),
     };
     println!(
         "audio: {} daemon: {} bootc: {} assistant: {} first_run: {} kde_welcome: {} defaults: {} flathub: {} sound: {} \
-         ask_shortcut: {} checkup: {} findings: {} dnd: {} night_light: {} cleanup: {} cleanup_found: {}",
+         ask_shortcut: {} checkup: {} findings: {} dnd: {} night_light: {} cleanup: {} cleanup_found: {} theme: {}",
         report.audio,
         report.daemon,
         report.bootc,
@@ -868,7 +954,8 @@ pub fn run(args: &[&str]) -> i32 {
         report.dnd,
         report.night_light,
         report.cleanup,
-        report.cleanup_found
+        report.cleanup_found,
+        report.theme
     );
     for mut c in children {
         let _ = c.kill();
@@ -1114,6 +1201,21 @@ mod tests {
     }
 
     #[test]
+    fn theme_from_plasma_files() {
+        let globals = "[General]\nColorScheme=MadosAfterglow\n";
+        let applets = "[Containments][1]\nwallpaperplugin=org.mados.lightning\n\
+                       [Containments][2][Applets][5]\nplugin=org.mados.askbutton\n";
+        assert_eq!(theme_status("MadosAfterglow", globals, applets, ""), "ok");
+        assert_eq!(
+            theme_status("MadosAfterglow", "", "", ""),
+            "no-colours,no-askbutton,no-lightning"
+        );
+        let log = "file:///usr/share/plasma/wallpapers/org.mados.lightning/contents/ui/main.qml:40: TypeError: x\n\
+                   file:///usr/share/plasma/plasmoids/org.kde.other/contents/ui/main.qml:1: unrelated\n";
+        assert_eq!(theme_status("MadosAfterglow", globals, applets, log), "qml-errors-1");
+    }
+
+    #[test]
     fn marker_format() {
         let r = Report {
             schema: 1,
@@ -1146,12 +1248,14 @@ mod tests {
             night_light: "ok-nocolour".into(),
             cleanup: "ok".into(),
             cleanup_found: "system_logs:2,crash_reports:0,unused_runtimes:problem".into(),
+            theme: "ok".into(),
         };
         assert_eq!(
             r.marker(),
             "terminal=ok browser=running audio=ok daemon=ok bootc=ok first_run=running kde_welcome=absent defaults=ok \
              store=ok flathub=ok sound=ok ask_shortcut=meta+space checkup=ok checkup_findings=none \
-             dnd=ok night_light=ok-nocolour cleanup=ok cleanup_found=system_logs:2,crash_reports:0,unused_runtimes:problem"
+             dnd=ok night_light=ok-nocolour cleanup=ok cleanup_found=system_logs:2,crash_reports:0,unused_runtimes:problem \
+             theme=ok"
         );
         let hr = mados_api::health::HealthReport {
             schema: 1,

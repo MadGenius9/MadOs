@@ -67,12 +67,15 @@ fn build(app: &gtk::Application) {
     let product = Product::load();
     let css = gtk::CssProvider::new();
     css.load_from_string(&format!(
-        ".welcome {{ padding: 32px; }} .title-1 {{ font-size: 1.8em; font-weight: 700; }} .dim-label {{ opacity: 0.7; }}
-         button.suggested-action {{ background: {}; color: white; }}",
-        product.branding.accent
+        "{} .welcome {{ padding: 32px; }} .title-1 {{ font-size: 1.8em; font-weight: 700; }}",
+        mados_core::style::base_css(&product)
     ));
     if let Some(d) = gdk::Display::default() {
         gtk::style_context_add_provider_for_display(&d, &css, gtk::STYLE_PROVIDER_PRIORITY_APPLICATION);
+    }
+    // The theme is dark (ADR-012): dark variants of the underlying GTK theme.
+    if let Some(settings) = gtk::Settings::default() {
+        settings.set_gtk_application_prefer_dark_theme(true);
     }
 
     let content = gtk::Box::builder()

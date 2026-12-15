@@ -26,6 +26,12 @@ pub const ASK_APP_ID: &str = "org.mados.Ask";
 /// `X-KDE-Shortcuts` in its kglobalaccel desktop file).
 pub const ASK_SHORTCUT: &str = "Meta+Space";
 
+/// Plasma packages of the desktop look (ADR-012), as scripts/theme.py stages
+/// them: the Ask button widget and the live wallpaper.
+pub const THEME_ASK_APPLET: &str = "org.mados.askbutton";
+pub const THEME_WALLPAPER_PLUGIN: &str = "org.mados.lightning";
+pub const THEME_LOOK_AND_FEEL: &str = "org.mados.desktop";
+
 /// polkit action ids (see system/usr/share/polkit-1/actions/org.mados.system.policy).
 pub const ACTION_POWER: &str = "org.mados.system.power";
 /// Check the update source for a newer image (network fetch of metadata).
