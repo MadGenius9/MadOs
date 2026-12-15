@@ -18,6 +18,7 @@ pub struct Product {
     pub vendor: Vendor,
     pub urls: Urls,
     pub branding: Branding,
+    pub theme: Theme,
 }
 
 #[derive(Debug, Clone, Deserialize, Serialize, PartialEq)]
@@ -56,6 +57,23 @@ pub struct Branding {
     pub wallpaper: String,
     pub accent: String,
     pub accent_secondary: String,
+}
+
+/// The desktop look (ADR-012). Colours are `#RRGGBB`.
+#[derive(Debug, Clone, Deserialize, Serialize, PartialEq)]
+pub struct Theme {
+    pub name: String,
+    pub background: String,
+    pub surface: String,
+    pub surface_alt: String,
+    pub border: String,
+    pub text: String,
+    pub text_dim: String,
+    pub glow: String,
+    pub ui_font: String,
+    pub mono_font: String,
+    pub font_size: u32,
+    pub effect: String,
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -107,6 +125,16 @@ impl Product {
         Self::from_file(Path::new(crate::names::PRODUCT_FILE)).unwrap_or_else(|_| Self::embedded())
     }
 
+    /// File name (without `.colors`) of the desktop colour scheme, as
+    /// scripts/theme.py names it: e.g. "MadosAfterglow".
+    pub fn colour_scheme_id(&self) -> String {
+        let mut id = self.product.id.clone();
+        if let Some(first) = id.get_mut(0..1) {
+            first.make_ascii_uppercase();
+        }
+        id + &self.theme.name.replace(' ', "")
+    }
+
     /// Name and version, e.g. "Example 0.1.0-dev".
     pub fn display_name(&self) -> String {
         format!("{} {}", self.product.name, self.version.full())
@@ -123,6 +151,24 @@ mod tests {
         assert_eq!(p.schema, 1);
         assert!(!p.product.name.is_empty());
         assert!(p.branding.accent.starts_with('#') && p.branding.accent.len() == 7);
+        for c in [
+            &p.theme.background,
+            &p.theme.surface,
+            &p.theme.surface_alt,
+            &p.theme.text,
+            &p.theme.glow,
+        ] {
+            assert!(c.starts_with('#') && c.len() == 7, "{c}");
+        }
+    }
+
+    #[test]
+    fn colour_scheme_id_matches_theme_script() {
+        // scripts/theme.py: product id capitalized + theme name without spaces.
+        let mut p = Product::embedded();
+        p.product.id = "mados".into();
+        p.theme.name = "After Glow".into();
+        assert_eq!(p.colour_scheme_id(), "MadosAfterGlow");
     }
 
     #[test]

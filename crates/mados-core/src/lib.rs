@@ -7,6 +7,7 @@
 //! * [`buildinfo`] — image build metadata written at image build time.
 //! * [`names`] — stable technical identifiers (D-Bus names, paths).
 //! * [`apps`] / [`store`] — installed apps; opening the app store (Discover).
+//! * [`style`] — shared GTK CSS of the MadOS apps, from the product theme.
 
 pub mod apps;
 pub mod buildinfo;
@@ -14,6 +15,7 @@ pub mod log;
 pub mod names;
 pub mod product;
 pub mod store;
+pub mod style;
 pub mod sysinfo;
 
 pub use buildinfo::BuildInfo;

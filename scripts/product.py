@@ -26,7 +26,23 @@ REQUIRED = {
     "vendor": {"name": str, "url": str},
     "urls": {"home": str, "bugs": str, "docs": str},
     "branding": {"logo": str, "wallpaper": str, "accent": str, "accent_secondary": str},
+    "theme": {
+        "name": str,
+        "background": str,
+        "surface": str,
+        "surface_alt": str,
+        "border": str,
+        "text": str,
+        "text_dim": str,
+        "glow": str,
+        "ui_font": str,
+        "mono_font": str,
+        "font_size": int,
+        "effect": str,
+    },
 }
+THEME_COLOURS = ("background", "surface", "surface_alt", "border", "text", "text_dim", "glow")
+THEME_EFFECTS = ("lightning", "none")
 HEX_COLOUR = re.compile(r"^#[0-9a-fA-F]{6}$")
 PRODUCT_ID = re.compile(r"^[a-z0-9][a-z0-9._-]*$")
 
@@ -76,6 +92,18 @@ def validate(data: dict, base: Path = PRODUCT_FILE.parent) -> list[str]:
     for key in ("accent", "accent_secondary"):
         if not HEX_COLOUR.match(data["branding"][key]):
             errors.append(f"branding.{key} must be #RRGGBB")
+    for key in THEME_COLOURS:
+        if not HEX_COLOUR.match(data["theme"][key]):
+            errors.append(f"theme.{key} must be #RRGGBB")
+    if data["theme"]["effect"] not in THEME_EFFECTS:
+        errors.append(f"theme.effect must be one of {', '.join(THEME_EFFECTS)}")
+    if not 6 <= data["theme"]["font_size"] <= 24:
+        errors.append("theme.font_size must be 6..24")
+    if not re.match(r"^[A-Za-z0-9 ]+$", data["theme"]["name"]):
+        errors.append("theme.name must be letters, digits and spaces")
+    for key in ("ui_font", "mono_font"):
+        if not re.match(r"^[A-Za-z0-9 ]+$", data["theme"][key]):
+            errors.append(f"theme.{key} must be letters, digits and spaces")
     for key in ("logo", "wallpaper"):
         if not (base / data["branding"][key]).is_file():
             errors.append(f"branding.{key} file not found: {data['branding'][key]}")

@@ -40,18 +40,14 @@ pub fn logo_path() -> Option<PathBuf> {
 }
 
 fn css(product: &Product) -> String {
+    let base = mados_core::style::base_css(product);
     format!(
-        r#"
+        r#"{base}
         .page {{ padding: 24px 32px; }}
-        .card {{ padding: 16px; border-radius: 12px; background-color: alpha(currentColor, 0.05); }}
+        .card {{ padding: 16px; }}
         .title-1 {{ font-size: 1.6em; font-weight: 700; }}
         .heading {{ font-weight: 700; }}
-        .dim-label {{ opacity: 0.7; }}
-        stacksidebar row:selected {{ background-color: {accent}; color: white; }}
-        button.suggested-action {{ background: {accent}; color: white; }}
-        button.suggested-action:disabled {{ opacity: 0.45; }}
         .linked > button.toggle:checked {{ background: {accent}; color: white; }}
-        levelbar block.filled {{ background-color: {accent}; }}
         .health-headline {{ font-size: 1.3em; font-weight: 700; }}
         .sev-problem {{ color: #e01b24; }}
         .sev-warning {{ color: #c88800; }}
@@ -85,6 +81,10 @@ fn build(app: &gtk::Application) -> gtk::Stack {
     provider.load_from_string(&css(&product));
     if let Some(display) = gdk::Display::default() {
         gtk::style_context_add_provider_for_display(&display, &provider, gtk::STYLE_PROVIDER_PRIORITY_APPLICATION);
+    }
+    // The theme is dark (ADR-012): dark variants of the underlying GTK theme.
+    if let Some(settings) = gtk::Settings::default() {
+        settings.set_gtk_application_prefer_dark_theme(true);
     }
 
     let stack = gtk::Stack::builder()

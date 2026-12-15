@@ -37,6 +37,23 @@ docs = "https://github.com/MadGenius9/MadOs/tree/master/docs"
 [branding]
 # Paths are relative to product/
 logo = "assets/logo.svg"
-wallpaper = "assets/wallpaper.svg"
+wallpaper = "assets/wallpaper.svg"     # still image: lock screen, login, fallback
 accent = "#7c5cff"               # primary accent colour (hex RGB)
 accent_secondary = "#22d3ee"
+
+[theme]
+# The desktop look (ADR-012). Colours are #RRGGBB; the accent colours above
+# are the theme's highlight colours. scripts/theme.py generates the Plasma
+# colour scheme, window glow, fonts, panel layout and wallpaper from these.
+name = "Afterglow"
+background = "#0b0a12"           # desktop and deepest surfaces
+surface = "#15131f"              # windows
+surface_alt = "#1c1a2a"          # cards, input fields, alternate rows
+border = "#2e2a44"
+text = "#ece9f7"
+text_dim = "#a8a2c9"             # secondary text (4.5:1 on surface)
+glow = "#7ff0ff"                 # lightning, window glow, focus
+ui_font = "Inter"                # Fedora package rsms-inter-fonts
+mono_font = "JetBrains Mono"     # Fedora package jetbrains-mono-fonts-all
+font_size = 10                   # points
+effect = "lightning"             # live wallpaper: lightning | none

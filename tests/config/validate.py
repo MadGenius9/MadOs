@@ -458,6 +458,115 @@ BOOTC_DISK_CUSTOMIZATIONS = {
 }
 
 
+# Fedora packages that provide the theme's fonts (product.toml [theme]).
+FONT_PACKAGES = {"Inter": "rsms-inter-fonts", "JetBrains Mono": "jetbrains-mono-fonts-all"}
+
+
+def png_size(path: Path) -> tuple[int, int] | None:
+    head = path.read_bytes()[:24]
+    if head[:8] != b"\x89PNG\r\n\x1a\n":
+        return None
+    return int.from_bytes(head[16:20], "big"), int.from_bytes(head[20:24], "big")
+
+
+def kde_ini(path: Path) -> configparser.ConfigParser:
+    cp = configparser.ConfigParser(interpolation=None, strict=False)
+    cp.optionxform = str  # KDE keys are case-sensitive
+    cp.read_string(path.read_text())
+    return cp
+
+
+def validate_theme(tree: Path | None) -> None:
+    """The desktop look (ADR-012): product.toml [theme] -> staged Plasma files."""
+    import theme as themelib
+
+    data = productlib.load()
+    t, b = data["theme"], data["branding"]
+    # Readable text (WCAG AA 4.5:1) on every surface the theme defines.
+    for fg in ("text", "text_dim"):
+        for bg in ("background", "surface", "surface_alt"):
+            ratio = themelib.contrast(t[fg], t[bg])
+            check(ratio >= 4.5, f"theme.{fg} on theme.{bg} has contrast {ratio:.2f}, needs 4.5")
+    sel = themelib.selection(b["accent"])
+    check(themelib.contrast("#ffffff", sel) >= 4.5, "white text on the selection colour must be readable")
+    containerfile = (ROOT / "image/Containerfile").read_text()
+    for key in ("ui_font", "mono_font"):
+        pkg = FONT_PACKAGES.get(t[key])
+        check(pkg is not None, f"theme.{key} {t[key]!r}: add its Fedora package to FONT_PACKAGES")
+        if pkg:
+            check(re.search(rf"\b{re.escape(pkg)}\b", containerfile) is not None,
+                  f"image/Containerfile must install {pkg} (theme.{key})")
+    names_rs = (ROOT / "crates/mados-core/src/names.rs").read_text()
+    for const, value in (("THEME_ASK_APPLET", themelib.ASK_APPLET), ("THEME_WALLPAPER_PLUGIN", themelib.WALLPAPER_PLUGIN),
+                         ("THEME_LOOK_AND_FEEL", themelib.LNF_ID)):
+        check(f'pub const {const}: &str = "{value}";' in names_rs, f"names.rs {const} must be {value!r} (scripts/theme.py)")
+    if tree is None:
+        return
+    scheme = themelib.scheme_id(data)
+    colors = tree / f"usr/share/color-schemes/{scheme}.colors"
+    check(colors.exists(), f"colour scheme {colors.name} not staged")
+    if colors.exists():
+        cp = kde_ini(colors)
+        for group in ("Colors:Window", "Colors:View", "Colors:Button", "Colors:Selection", "Colors:Header", "WM", "General"):
+            check(cp.has_section(group), f"{colors.name}: missing [{group}]")
+        if cp.has_section("WM"):
+            check(cp["WM"].get("frame") == themelib.kde(t["glow"]), f"{colors.name}: active window outline must be the glow colour")
+    lnf = tree / f"usr/share/plasma/look-and-feel/{themelib.LNF_ID}"
+    defaults = lnf / "contents/defaults"
+    check(defaults.exists(), "look-and-feel defaults not staged")
+    if defaults.exists():
+        text = defaults.read_text()
+        check(f"ColorScheme={scheme}\n" in text, "look-and-feel must select the MadOS colour scheme")
+        check(f"Theme={themelib.LNF_ID}\n" in text, "look-and-feel must use its own splash screen")
+        # Plasma only applies the fonts when it sees one of these keys
+        # (KLookAndFeelManager checks kdeglobals/WM font keys or General/activeFont).
+        check("[kdeglobals][WM]\nactiveFont=" in text and f"\nfont={t['ui_font']}," in text,
+              "look-and-feel defaults must carry the theme fonts")
+    for rel in ("contents/layouts/org.kde.plasma.desktop-layout.js", "contents/splash/Splash.qml",
+                "contents/splash/images/logo.svg", "contents/splash/images/still.png", "metadata.json"):
+        check((lnf / rel).exists(), f"look-and-feel: {rel} not staged")
+    layout = lnf / "contents/layouts/org.kde.plasma.desktop-layout.js"
+    if layout.exists():
+        js = layout.read_text()
+        check(f'"{themelib.ASK_APPLET}"' in js, "default layout must put the Ask button in the top bar")
+        plugin = themelib.WALLPAPER_PLUGIN if t["effect"] == "lightning" else "org.kde.image"
+        check(f'wallpaperPlugin = "{plugin}"' in js, f"default layout must use the {plugin} wallpaper")
+        for app in themelib.DOCK_APPS:
+            check(f'"applications:{app}"' in js, f"dock must pin {app}")
+    for app in ("org.mados.Settings.desktop", themelib.ASK_ENTRY):
+        check((tree / "usr/share/applications" / app).exists(), f"{app} (pinned or launched by the theme) not staged")
+    wp = tree / f"usr/share/plasma/wallpapers/{themelib.WALLPAPER_PLUGIN}"
+    for rel in ("metadata.json", "contents/ui/main.qml", "contents/ui/config.qml", "contents/config/main.xml"):
+        check((wp / rel).exists(), f"lightning wallpaper: {rel} not staged")
+    for layer in ("still", "bolt-a", "bolt-b"):
+        png = wp / f"contents/images/{layer}.png"
+        check(png.exists() and png_size(png) == (3840, 2160), f"lightning wallpaper: {layer}.png must be a 3840x2160 PNG")
+    if (wp / "metadata.json").exists():
+        meta = json.loads((wp / "metadata.json").read_text())
+        check(meta.get("KPackageStructure") == "Plasma/Wallpaper", "lightning wallpaper metadata must be a Plasma/Wallpaper package")
+    if (wp / "contents/ui/main.qml").exists():
+        qml = (wp / "contents/ui/main.qml").read_text()
+        # The storm must stop for full-screen/maximized windows and reduced motion.
+        for needle in ("IsFullScreen", "IsMaximized", "Kirigami.Units.longDuration", "configuration.Animate"):
+            check(needle in qml, f"lightning wallpaper must check {needle}")
+    ab = tree / f"usr/share/plasma/plasmoids/{themelib.ASK_APPLET}"
+    check((ab / "metadata.json").exists() and (ab / "contents/ui/main.qml").exists(), "Ask button widget not staged")
+    if (ab / "contents/ui/main.qml").exists():
+        qml = (ab / "contents/ui/main.qml").read_text()
+        check(f'"{themelib.ASK_ENTRY}"' in qml and 'operationDescription("launch")' in qml,
+              "Ask button must open the Ask bar through Plasma's application launcher")
+        check("executable" not in qml, "Ask button must not run commands (no executable data engine)")
+    for rel, needle in (
+        ("usr/share/mados/xdg/breezerc", f"ShadowColor={themelib.kde(t['glow'])}\n"),
+        ("usr/share/mados/xdg/kdeglobals", f"ColorScheme={scheme}\n"),
+        ("usr/share/mados/xdg/konsolerc", f"DefaultProfile={data['product']['name']}.profile\n"),
+        (f"usr/share/konsole/{data['product']['name']}.profile", f"ColorScheme={scheme}\n"),
+        (f"usr/share/konsole/{scheme}.colorscheme", "[Background]\n"),
+    ):
+        f = tree / rel
+        check(f.exists() and needle in f.read_text(), f"{rel} must contain {needle.strip()!r}")
+
+
 def validate_blueprint() -> None:
     """The disk blueprint may only use customizations image-builder supports
     for bootc disk images (an unsupported one fails the build late, in CI)."""
@@ -509,11 +618,13 @@ def main() -> int:
     validate_units(ROOT / "system/rootfs")
     validate_xml(ROOT / "system", staged=False)
     validate_shell()
+    validate_theme(None)
     if args.staging:
         validate_units(args.staging)
         validate_xml(args.staging, staged=True)
         validate_dbus_activation(args.staging)
         validate_staging(args.staging)
+        validate_theme(args.staging)
     for s in skipped:
         print(f"SKIP {s}")
     for f in failures:

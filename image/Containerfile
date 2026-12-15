@@ -32,7 +32,7 @@ RUN --mount=type=cache,target=/root/.cargo/registry \
           target/release/mados-ai target/release/mados-settings \
           target/release/mados-first-run target/release/mados-ask /out/bin/
 
-COPY scripts/stage-system.py scripts/product.py scripts/
+COPY scripts/stage-system.py scripts/product.py scripts/theme.py scripts/
 COPY system system
 # Public key that published updates must be signed with (if it exists yet).
 COPY image/config.env image/
@@ -64,11 +64,14 @@ FROM ${BASE_REF}
 # greenboot: boot health checks and automatic rollback of updates (ADR-004);
 # its default checks (greenboot-default-health-checks) are left out because
 # one fails every offline boot.
+# rsms-inter-fonts, jetbrains-mono-fonts-all: the interface and code fonts of
+# the desktop look (ADR-012, product.toml [theme]).
 # qemu-guest-agent lets the VM smoke test request clean reboot/shutdown; it
 # only activates when a virtio guest-agent port exists (VMs), and Fedora's
 # default configuration blocks guest-exec/file RPCs.
 RUN dnf -y install --setopt=install_weak_deps=False \
         konsole dolphin firefox qemu-guest-agent steam-devices greenboot \
+        rsms-inter-fonts jetbrains-mono-fonts-all \
     && dnf clean all \
     && rm -rf /var/cache/* /var/lib/dnf /var/log/* /run/dnf
 

@@ -148,14 +148,17 @@ fn bg<T: Send + 'static>(work: impl FnOnce() -> T + Send + 'static, done: impl F
     });
 }
 
-fn css(accent: &str, accent2: &str) -> String {
+fn css(product: &Product) -> String {
+    let (accent, accent2) = (&product.branding.accent, &product.branding.accent_secondary);
+    let t = &product.theme;
+    let (surface, text, dim, glow, font) = (&t.surface, &t.text, &t.text_dim, &t.glow, &t.ui_font);
     format!(
         "window.ask-window {{ background: transparent; }}
-         .ask-card {{ background: alpha(#14121f, 0.96); color: #f4f2ff; border-radius: 18px;
-                      border: 1px solid alpha({accent}, 0.55); padding: 18px 20px;
-                      box-shadow: 0 12px 40px alpha(black, 0.45); }}
+         .ask-card {{ background: alpha({surface}, 0.96); color: {text}; border-radius: 18px;
+                      border: 1px solid alpha({accent}, 0.7); padding: 18px 20px; font-family: \"{font}\";
+                      box-shadow: 0 12px 40px alpha(black, 0.45), 0 0 24px alpha({glow}, 0.22); }}
          .ask-card entry {{ font-size: 1.45em; min-height: 46px; background: alpha(white, 0.06);
-                            color: #f4f2ff; border-radius: 12px; border: 1px solid alpha(white, 0.08);
+                            color: {text}; border-radius: 12px; border: 1px solid alpha(white, 0.08);
                             padding: 0 12px; box-shadow: none; caret-color: {accent2}; }}
          .ask-card entry selection {{ background: alpha({accent}, 0.55); color: white; }}
          .ask-card entry:focus-within {{ border-color: {accent}; outline-color: alpha({accent}, 0.6); }}
@@ -167,14 +170,14 @@ fn css(accent: &str, accent2: &str) -> String {
          .reply.note {{ border-left-color: alpha(white, 0.45); }}
          .reply.problem {{ border-left-color: #ff6b6b; }}
          .chip {{ border-radius: 999px; padding: 4px 12px; background: alpha(white, 0.07);
-                  color: #dcd8f5; border: none; box-shadow: none; }}
+                  color: {text}; border: none; box-shadow: none; }}
          .chip:hover {{ background: alpha({accent}, 0.35); }}
          button.confirm-btn {{ background: {accent}; color: white; border-radius: 10px; border: none; }}
-         button.action-btn {{ border-radius: 10px; background: alpha({accent}, 0.28); color: #f4f2ff;
+         button.action-btn {{ border-radius: 10px; background: alpha({accent}, 0.28); color: {text};
                               border: 1px solid alpha({accent}, 0.6); }}
          button.action-btn:hover {{ background: alpha({accent}, 0.5); }}
-         button.cancel-btn {{ border-radius: 10px; background: alpha(white, 0.08); color: #f4f2ff; border: none; }}
-         .hint {{ color: alpha(#f4f2ff, 0.55); font-size: 0.85em; }}"
+         button.cancel-btn {{ border-radius: 10px; background: alpha(white, 0.08); color: {text}; border: none; }}
+         .hint {{ color: {dim}; font-size: 0.85em; }}"
     )
 }
 
@@ -307,9 +310,13 @@ fn cancel_requests(ids: &[String]) {
 fn build(app: &gtk::Application) {
     let product = Product::load();
     let provider = gtk::CssProvider::new();
-    provider.load_from_string(&css(&product.branding.accent, &product.branding.accent_secondary));
+    provider.load_from_string(&css(&product));
     if let Some(d) = gdk::Display::default() {
         gtk::style_context_add_provider_for_display(&d, &provider, gtk::STYLE_PROVIDER_PRIORITY_APPLICATION);
+    }
+    // The theme is dark (ADR-012): dark variants of the underlying GTK theme.
+    if let Some(settings) = gtk::Settings::default() {
+        settings.set_gtk_application_prefer_dark_theme(true);
     }
 
     let card = gtk::Box::builder()
