@@ -3,8 +3,11 @@
 - **Status:** Accepted; implemented. Verified locally: product validation,
   config validation of the staged theme (colour contrast, fonts installed,
   every generated file present and consistent), unit tests of the GTK style
-  and the session theme check. **Not yet verified in a VM**: the CI image
-  job's smoke test checks it (`theme=ok`) and takes the screenshots.
+  and the session theme check. **Verified in a VM** (CI run #95 on PR 20):
+  the full smoke test passed with `theme=ok` (colour scheme applied, Ask
+  button and lightning wallpaper in the layout, no QML errors), and the
+  screenshots show the top bar, Ask button, dock, glowing window frame and
+  storm wallpaper. The lightning animation itself was not recorded.
 - **Date:** 2026-12-15
 
 ## Context
