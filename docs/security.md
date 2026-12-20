@@ -30,9 +30,9 @@
    ([ADR-004](architecture/ADR-004-updates.md)). The private key exists only
    as the GitHub Actions secrets `MADOS_SIGNING_KEY` and
    `MADOS_SIGNING_PASSPHRASE`; `tests/config/validate.py` fails on any
-   private key in the tree. Until the public key is committed, built images
-   accept unsigned updates (Fedora's default policy) and CI publishes
-   nothing.
+   private key in the tree. The public key was committed on 2026-12-20;
+   images built before that accept unsigned updates (Fedora's default
+   policy) until they update to a signed image.
 
 ## polkit actions
 
