@@ -42,7 +42,7 @@ MadOS uses **bootc (OSTree)** deployments (ADR-001):
 | Install update from Settings (`StartUpdate` → `bootc upgrade`, staged for next boot, never auto-reboots) | implemented; polkit `org.mados.system.updates.apply` (admin auth); verified against a simulated bootc, unverified on a real bootc system |
 | Roll back from Settings (`StartRollback` → `bootc rollback`) | implemented; same polkit action; same verification status |
 | Automatic rollback when a new deployment fails its health check | implemented with greenboot (see *Automatic rollback* below); **verified in a VM, CI run #54** (`make rollback-test`) |
-| Published images (CI, `master`, after the smoke test) | implemented; waits for the signing key and secrets, unverified on ghcr.io |
+| Published images (CI, `master`, after the smoke test) | implemented; signing key committed 2026-12-20, first publish to ghcr.io unverified |
 | Signed images / signature policy | implemented: CI signs every push; images built with the public key require signatures for `UPDATE_IMAGE_REF`. Verified against a local registry with Fedora 44's containers/image (skopeo 1.22): signed accepted, unsigned and wrong-key rejected. `bootc upgrade` itself is unverified |
 
 ## Plan

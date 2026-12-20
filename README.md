@@ -105,8 +105,8 @@ AccountsService, PipeWire, UPower, tuned-ppd, PowerDevil and bootc.
 ### Not implemented yet
 
 Account setup during install, published update images
-(signed publishing is ready and waits for the signing key, so "Check for
-Updates" has nothing to find yet), hidden and
+(signing is set up; the first signed image is published by the next
+`master` CI run, unverified until then), hidden and
 enterprise (802.1X) Wi-Fi networks, display
 modes and adding users in MadOS Settings (each page says so and opens the
 KDE module), a local (on-device) language model, MadOS shell, file manager and
@@ -144,8 +144,8 @@ Development images log in automatically as `mados`; the password for
 - Development images have **autologin** and a serial console enabled
   ([docs/security.md](docs/security.md)). Never expose them to untrusted
   networks.
-- No update images are published yet; `bootc upgrade` on an installed 0.1
-  system has nothing to fetch until the signing key is set up
+- Update images are published signed from `master` CI runs once the signing
+  secrets exist; no publish has been verified yet
   ([docs/development/publishing.md](docs/development/publishing.md)).
 
 ## Roadmap

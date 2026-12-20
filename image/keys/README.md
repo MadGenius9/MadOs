@@ -1,6 +1,6 @@
 # Update signing key
 
-`update-signing.pub` (not committed yet) is the **public** half of the key
+`update-signing.pub` is the **public** half of the key
 that signs the images CI publishes to `UPDATE_IMAGE_REF` (`image/config.env`).
 When the file exists, every image built from this tree requires that updates
 from that repository carry a valid signature by this key
