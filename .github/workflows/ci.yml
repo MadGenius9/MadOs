@@ -181,6 +181,8 @@ jobs:
             echo "::notice::Image not published: needs secrets MADOS_SIGNING_KEY and MADOS_SIGNING_PASSPHRASE and the committed $pubkey (docs/development/publishing.md)"
             exit 0
           fi
+          # Ubuntu's podman package ships no registries.d directory (run #105).
+          sudo mkdir -p /etc/containers/registries.d
           printf 'docker:\n  %s:\n    use-sigstore-attachments: true\n' "$repo" \
             | sudo tee /etc/containers/registries.d/50-mados-publish.yaml
           printf '%s' "$REGISTRY_TOKEN" | sudo podman login "${repo%%/*}" -u "$REGISTRY_USER" --password-stdin
