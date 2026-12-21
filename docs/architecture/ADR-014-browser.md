@@ -6,8 +6,13 @@
   in a headless X session in the cloud container (WebKitGTK 2.50 on
   Ubuntu): start page, loading a local site, suggestions, a download into
   `~/Downloads`, the Ask panel answering from a mock assistant, and
-  `mados-browser --self-test` (engine and content blocker). In the VM:
-  pending (CI smoke checks `browser_engine` and `browser_ask`).
+  `mados-browser --self-test` (engine and content blocker). **Verified in a
+  VM** (CI run #113, full smoke test passed, no failed units, SELinux
+  enforcing): in the real Plasma session the engine loaded a page with the
+  content blocker compiled (`browser_engine=ok`), "search the web for …"
+  through the assistant started the browser over D-Bus (`browser_ask=ok`),
+  and MadOS Browser and Firefox both started (`browser=ok firefox=ok`).
+  Not verified: asking about a page with a real API key.
 - **Date:** 2026-12-21
 
 ## Context
