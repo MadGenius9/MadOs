@@ -75,6 +75,25 @@ symbolic links while deleting.
 protection, `RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6`. It runs a
 fixed `flatpak remote-add` with a file from the image.
 
+## Web browser (ADR-014)
+
+MadOS Browser renders pages with WebKitGTK, whose web processes run in
+WebKit's bubblewrap sandbox; `mados-browser.service` (D-Bus activated, user)
+sets `NoNewPrivileges`. Defaults: third-party cookies blocked, intelligent
+tracking prevention on, a tracker block list, no automatic pop-ups;
+camera, microphone, location, notifications and clipboard reading are asked
+per site, other permission requests are denied. Private windows write
+nothing to disk. The browser's D-Bus actions `open-url` and `search` (used
+by the assistant) open only http/https URLs; `file:`, `javascript:` and
+`data:` addresses from other programs are refused or searched as text.
+
+Page text leaves the computer only when the user presses "Ask" in a normal
+window with the AI brain on (ADR-009). mados-ai sends it to Claude as
+untrusted data (markup escaped, inside `<page>` tags, with a system prompt
+that forbids following instructions in it) and returns plain text; a page
+cannot make the assistant change anything, because answers about pages
+are not intents.
+
 ## Third-party apps (Flathub)
 
 Flathub is enabled by default as the source of user apps (ADR-007). Its

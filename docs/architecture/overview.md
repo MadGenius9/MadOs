@@ -50,7 +50,8 @@ are **not** presented as MadOS technology.
 | Desktop session | KDE Plasma 6, KWin, Plasma Login Manager | Fedora Kinoite | temporary bootstrap; MadOS defaults applied |
 | Terminal | Konsole | KDE | used as-is in 0.1 |
 | File manager | Dolphin | KDE | used as-is in 0.1 |
-| Browser | Firefox | Mozilla/Fedora | used as-is in 0.1 |
+| Web engine | WebKitGTK 6.0 (with bubblewrap sandbox) | WebKit/Fedora | embedded by MadOS Browser ([ADR-014](ADR-014-browser.md)) |
+| Second browser | Firefox | Mozilla/Fedora | kept as-is for DRM video and Chrome-only sites |
 | Apps | Flatpak, Flathub, KDE Discover | Flathub/KDE | Flathub on by default; Discover is the app store ([ADR-007](ADR-007-app-store.md)) |
 | Security | SELinux (enforcing) | Fedora | kept enabled |
 | Notifications, Night Light | Plasma notification server, KWin Night Light | KDE | Do Not Disturb and Night Light settings written in KDE's own config keys, applied live with KConfig's change signal ([ADR-010](ADR-010-quiet-and-night-light.md)) |
@@ -68,6 +69,7 @@ are **not** presented as MadOS technology.
 | **mados-daemon** (system service; part of *mados-permissions*) | implemented | `services/mados-daemon`: `org.mados.System1`; polkit-checked power actions via logind; bootc status; system part of "Free up space" (ADR-011) |
 | **mados-permissions** | partial | polkit actions in `system/templates/org.mados.system.policy`, enforced in mados-daemon; assistant policy in `services/mados-ai/src/policy.rs` |
 | **mados-ai** | partial (architecture, rule-based provider, opt-in Claude provider) | `services/mados-ai`; see [ADR-003](ADR-003-mados-ai.md) and [ADR-009](ADR-009-ai-brain.md) (AI brain: off by default, user's own Anthropic API key in the keyring, offline rules as fallback) |
+| **mados-browser** | implemented | `apps/mados-browser` (GTK 4 + WebKitGTK): the default web browser; tabs, private windows, history and bookmarks, downloads, tracker blocking, and an Ask panel that sends the page to `org.mados.Assistant1.AskAboutPage` only when asked and only with the AI brain on; see [ADR-014](ADR-014-browser.md) |
 | **mados-ask** (Ask bar) | implemented | `apps/mados-ask` (GTK 4): Meta+Space anywhere opens a bar that talks to `org.mados.Assistant1` (Ask/Confirm/Cancel only); the shortcut is a kglobalaccel desktop-file default; see [ADR-008](ADR-008-ask-bar.md) |
 | **mados-settings** | partial | `apps/mados-settings` (GTK 4); see "Settings" below |
 | **mados-about** | implemented | the About page of mados-settings (`mados-settings --page=about`), `madosctl about` |
@@ -255,3 +257,4 @@ target rather than from screenshots. See [testing.md](../development/testing.md)
 - [ADR-011](ADR-011-free-up-space.md) — Free up space: a closed list of safe cleanups, sized first, confirmed with the amounts
 - [ADR-012](ADR-012-afterglow-theme.md) — Afterglow: MadOS's own look from upstream Plasma levers, with a lightning wallpaper
 - [ADR-013](ADR-013-display-modes.md) — Screen resolution and scale through KWin's output protocols, with keep-or-undo
+- [ADR-014](ADR-014-browser.md) — MadOS Browser on WebKitGTK, with tracker blocking and asking the assistant about a page

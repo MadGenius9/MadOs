@@ -104,6 +104,15 @@ pub enum Intent {
     InstallApp {
         name: String,
     },
+    /// Open a web page in the browser (ADR-014). `url` is an absolute
+    /// http(s) address (`mados_core::web::is_web_url`).
+    OpenWebsite {
+        url: String,
+    },
+    /// Search the web for `query` in the browser.
+    SearchWeb {
+        query: String,
+    },
     /// A request to run arbitrary commands. Always denied.
     RunCommand {
         command: String,
@@ -234,7 +243,14 @@ impl Intent {
             | Intent::DisconnectDevice { name }
             | Intent::OpenApp { name }
             | Intent::InstallApp { name } => check(name, "name"),
-            Intent::FindFile { query } => check(query, "query"),
+            Intent::FindFile { query } | Intent::SearchWeb { query } => check(query, "query"),
+            Intent::OpenWebsite { url } => {
+                if url.len() <= 2048 && mados_core::web::is_web_url(url) {
+                    Ok(())
+                } else {
+                    Err("invalid web address".into())
+                }
+            }
             Intent::FreeUpSpace { items } if items.is_empty() => Err("nothing to clean".into()),
             Intent::SetDisplayScale { percent }
                 if !(mados_display::MIN_SCALE..=mados_display::MAX_SCALE).contains(percent) =>

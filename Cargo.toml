@@ -11,6 +11,7 @@ members = [
     "apps/mados-settings",
     "apps/mados-first-run",
     "apps/mados-ask",
+    "apps/mados-browser",
 ]
 
 # Crate versions are Rust package versions, NOT the product version.

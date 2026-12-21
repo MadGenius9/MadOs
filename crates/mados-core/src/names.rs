@@ -22,6 +22,12 @@ pub const ASSISTANT_OBJECT_PATH: &str = "/org/mados/Assistant1";
 
 /// Application id (and session-bus name) of the Ask bar, `mados-ask`.
 pub const ASK_APP_ID: &str = "org.mados.Ask";
+/// Application id (and session-bus name) of the web browser,
+/// `mados-browser` (ADR-014). Its GApplication actions `open-url` and
+/// `search` (string parameter) are how the assistant opens pages.
+pub const BROWSER_APP_ID: &str = "org.mados.Browser";
+pub const BROWSER_OBJECT_PATH: &str = "/org/mados/Browser";
+
 /// Default global shortcut that opens the Ask bar (KDE key-sequence syntax,
 /// `X-KDE-Shortcuts` in its kglobalaccel desktop file).
 pub const ASK_SHORTCUT: &str = "Meta+Space";

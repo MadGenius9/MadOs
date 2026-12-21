@@ -198,7 +198,7 @@ def validate_update_signing() -> None:
         # Staging with a (test) public key installs the policy; without one, nothing.
         bins = Path(td) / "bin"
         bins.mkdir()
-        for b in ("madosctl", "mados-settings", "mados-first-run", "mados-ask", "mados-ai", "mados-daemon"):
+        for b in ("madosctl", "mados-settings", "mados-first-run", "mados-ask", "mados-browser", "mados-ai", "mados-daemon"):
             (bins / b).touch()
         for key in (ROOT / "tests/config/fixtures/not-the-update-key.pub", Path(td) / "absent.pub"):
             dest = Path(td) / f"stage-{key.stem}"
@@ -395,6 +395,24 @@ def validate_staging(tree: Path) -> None:
             text = f.read_text()
             check(f"\nX-KDE-Shortcuts={m.group(1)}\n" in text, f"{rel}: X-KDE-Shortcuts must be {m.group(1)} (names.rs)")
             check("\nExec=mados-ask\n" in text, f"{rel}: must start mados-ask")
+    # Web browser (ADR-014): the default for web links, in the menu and dock,
+    # started by D-Bus activation when the assistant opens a page.
+    browser = tree / "usr/share/applications/org.mados.Browser.desktop"
+    check(browser.exists(), "browser desktop entry not staged")
+    if browser.exists():
+        text = browser.read_text()
+        check("\nExec=mados-browser %U\n" in text, "browser desktop entry must start mados-browser %U")
+        check("x-scheme-handler/https;" in text, "browser must declare it opens https links")
+    mime = tree / "usr/share/mados/xdg/mimeapps.list"
+    check(mime.exists() and "x-scheme-handler/https=org.mados.Browser.desktop" in mime.read_text(),
+          "mimeapps.list must make the MadOS browser the default for web links")
+    kg = tree / "usr/share/mados/xdg/kdeglobals"
+    check(kg.exists() and "\nBrowserApplication=org.mados.Browser.desktop\n" in kg.read_text(),
+          "kdeglobals must set the MadOS browser as Plasma's browser")
+    check((tree / "usr/share/icons/hicolor/scalable/apps/org.mados.Browser.svg").exists(), "browser icon not staged")
+    svc = ROOT / "system/rootfs/usr/share/dbus-1/services/org.mados.Browser.service"
+    check(svc.exists() and "Exec=/usr/bin/mados-browser --gapplication-service" in svc.read_text(),
+          "org.mados.Browser must be D-Bus activatable (the assistant opens pages through it)")
     env_script = tree / "etc/xdg/plasma-workspace/env/10-mados-xdg.sh"
     check(env_script.exists(), "Plasma env script not staged")
     check(not (tree / "etc/xdg/kdeglobals").exists(), "must not overwrite /etc/xdg/kdeglobals (use /usr/share/mados/xdg)")

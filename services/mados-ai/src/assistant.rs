@@ -1,7 +1,7 @@
 //! The assistant pipeline: text → provider → intent → policy → (confirm) → ops.
 
 use crate::intent::{CleanupItem, Intent, NightLightMode, SettingsPage};
-use crate::ops::{DisplayRequest, Power, SystemOps, Undo};
+use crate::ops::{DisplayRequest, Power, SystemOps, Undo, WebTarget};
 use crate::policy::{self, Decision};
 use crate::provider::Provider;
 use mados_api::health::Fix;
@@ -537,6 +537,8 @@ impl<O: SystemOps> Assistant<O> {
             Intent::ConnectDevice { name } => self.ops.connect_device(name).await,
             Intent::DisconnectDevice { name } => self.ops.disconnect_device(name).await,
             Intent::OpenSettings { page } => self.ops.open_settings(*page).await,
+            Intent::OpenWebsite { url } => self.ops.open_web(WebTarget::Url(url.clone())).await,
+            Intent::SearchWeb { query } => self.ops.open_web(WebTarget::Search(query.clone())).await,
             Intent::PowerOff => self.ops.power(Power::Off).await,
             Intent::Reboot => self.ops.power(Power::Reboot).await,
             Intent::SetWifi { enabled } => self.ops.set_wifi(*enabled).await,
@@ -670,6 +672,9 @@ pub(crate) mod tests {
         }
         fn open_settings(&self, page: crate::intent::SettingsPage) -> BoxFuture<'_, OpResult> {
             self.log(&format!("settings {}", page.id()))
+        }
+        fn open_web(&self, target: WebTarget) -> BoxFuture<'_, OpResult> {
+            self.log(&format!("web {target:?}"))
         }
         fn dnd_status(&self) -> BoxFuture<'_, OpResult> {
             self.log("dnd-status")
