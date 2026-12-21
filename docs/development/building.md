@@ -117,7 +117,7 @@ The cloud container (Ubuntu 24.04) starts without most prerequisites. Install
 them with apt; `make setup` lists them:
 
 ```sh
-sudo apt-get install libgtk-4-dev libpulse-dev pulseaudio shellcheck \
+sudo apt-get install libgtk-4-dev libwebkitgtk-6.0-dev libpulse-dev pulseaudio shellcheck \
     librsvg2-bin desktop-file-utils podman qemu-system-x86 qemu-utils ovmf \
     busybox-static cpio file
 ```
