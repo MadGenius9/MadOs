@@ -66,6 +66,8 @@ pub trait SystemOps: Send + Sync {
     fn connect_device<'a>(&'a self, name: &'a str) -> BoxFuture<'a, OpResult>;
     fn disconnect_device<'a>(&'a self, name: &'a str) -> BoxFuture<'a, OpResult>;
     fn open_settings(&self, page: SettingsPage) -> BoxFuture<'_, OpResult>;
+    /// Shows a web address or a search in the browser (ADR-014).
+    fn open_web(&self, target: WebTarget) -> BoxFuture<'_, OpResult>;
     fn power(&self, action: Power) -> BoxFuture<'_, OpResult>;
     fn set_wifi(&self, enabled: bool) -> BoxFuture<'_, OpResult>;
     fn set_bluetooth(&self, enabled: bool) -> BoxFuture<'_, OpResult>;
@@ -97,6 +99,14 @@ pub struct LiveOps {
 
 /// The Settings app's bus name and object path (GApplication).
 pub const SETTINGS_BUS_NAME: &str = "org.mados.Settings";
+use mados_core::names::{BROWSER_APP_ID, BROWSER_OBJECT_PATH};
+
+/// What to show in the browser.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum WebTarget {
+    Url(String),
+    Search(String),
+}
 pub const SETTINGS_PATH: &str = "/org/mados/Settings";
 
 impl LiveOps {
@@ -251,6 +261,37 @@ impl SystemOps for LiveOps {
                 .await
                 .map_err(|e| format!("Could not open Settings: {e}"))?;
             Ok(format!("Opened Settings → {}.", page.title()))
+        })
+    }
+
+    fn open_web(&self, target: WebTarget) -> BoxFuture<'_, OpResult> {
+        Box::pin(async move {
+            let bus = self
+                .session_bus
+                .as_ref()
+                .ok_or_else(|| "session bus unavailable".to_string())?;
+            // Like Settings: the bus starts the browser when it is not running
+            // (D-Bus activation); only its two fixed actions are used.
+            let proxy = zbus::Proxy::new(bus, BROWSER_APP_ID, BROWSER_OBJECT_PATH, "org.freedesktop.Application")
+                .await
+                .map_err(|e| e.to_string())?;
+            let (action, arg, done) = match &target {
+                WebTarget::Url(url) => (
+                    "open-url",
+                    url.clone(),
+                    format!("Opened {} in the browser.", mados_core::web::display_host(url)),
+                ),
+                WebTarget::Search(q) => ("search", q.clone(), format!("Searching the web for \"{q}\".")),
+            };
+            let platform: HashMap<&str, zbus::zvariant::Value> = HashMap::new();
+            proxy
+                .call_method(
+                    "ActivateAction",
+                    &(action, vec![zbus::zvariant::Value::from(arg)], platform),
+                )
+                .await
+                .map_err(|e| format!("Could not open the browser: {e}"))?;
+            Ok(done)
         })
     }
 

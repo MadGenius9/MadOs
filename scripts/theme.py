@@ -33,7 +33,7 @@ ASK_ENTRY = "org.mados.Ask.desktop"
 # Apps pinned to the dock, in order (desktop entry ids).
 DOCK_APPS = (
     "org.kde.dolphin.desktop",
-    "org.mozilla.firefox.desktop",
+    "org.mados.Browser.desktop",
     "org.kde.konsole.desktop",
     "org.kde.discover.desktop",
     "org.mados.Settings.desktop",
@@ -252,6 +252,7 @@ LookAndFeelPackage={LNF_ID}
 [General]
 ColorScheme={scheme_id(data)}
 AccentColor={kde(selection(data['branding']['accent']))}
+BrowserApplication=org.mados.Browser.desktop
 {font_lines}
 [WM]
 activeFont={f['activeFont']}

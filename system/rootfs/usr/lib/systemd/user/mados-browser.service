@@ -1,0 +1,16 @@
+[Unit]
+Description=Web browser, started on request (mados-browser)
+Documentation=https://github.com/MadGenius9/MadOs/blob/master/docs/architecture/ADR-014-browser.md
+PartOf=graphical-session.target
+After=graphical-session.target
+
+[Service]
+# Started by D-Bus activation of org.mados.Browser, when the assistant opens
+# a web page or a search. Launching from the app menu does not use this unit.
+# The browser exits on its own when its last window is closed. Each page
+# runs in WebKit's own bubblewrap sandbox.
+Type=dbus
+BusName=org.mados.Browser
+ExecStart=/usr/bin/mados-browser --gapplication-service
+SyslogIdentifier=mados-browser
+NoNewPrivileges=yes

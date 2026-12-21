@@ -5,10 +5,10 @@ use crate::brain::{self, ClaudeProvider, KeyCheck};
 use crate::keyring::Keyring;
 use crate::ops::SystemOps;
 use crate::provider::{Config, Provider, RulesProvider};
-use mados_api::{AssistantReply, BrainStatus, ReplyStatus};
+use mados_api::{AssistantReply, BrainStatus, PageAnswer, PageAnswerStatus, ReplyStatus};
 use mados_core::{log_info, log_notice};
 use std::path::PathBuf;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use zbus::message::Header;
 use zbus::object_server::SignalEmitter;
 use zbus::{fdo, interface};
@@ -23,6 +23,9 @@ pub struct AssistantService<O: SystemOps + 'static> {
     /// Anthropic API base URL ([`brain::API_BASE`]; a local mock in tests).
     pub api_base: String,
     pub keyring: KeyringFactory,
+    /// Brain for questions about web pages, kept so the keyring is read
+    /// once; dropped when the key changes.
+    page_brain: Mutex<Option<Arc<ClaudeProvider>>>,
 }
 
 impl<O: SystemOps + 'static> AssistantService<O> {
@@ -32,6 +35,7 @@ impl<O: SystemOps + 'static> AssistantService<O> {
             config_path,
             api_base: brain::API_BASE.to_string(),
             keyring: Arc::new(|| Keyring::session().map_err(|e| e.to_string())),
+            page_brain: Mutex::new(None),
         }
     }
 
@@ -149,6 +153,7 @@ impl<O: SystemOps + 'static> AssistantService<O> {
         .await
         .map_err(fdo::Error::Failed)?;
         log_notice!("Anthropic API key saved in the keyring");
+        *self.page_brain.lock().unwrap() = None;
         if self.inner.provider_name() == "claude" {
             // Pick up the new key on the next request.
             self.inner.set_provider(Arc::new(self.claude()));
@@ -167,6 +172,7 @@ impl<O: SystemOps + 'static> AssistantService<O> {
             .await
             .map_err(|e| fdo::Error::Failed(format!("Could not remove the key: {e}.")))?;
         log_notice!("Anthropic API key removed from the keyring");
+        *self.page_brain.lock().unwrap() = None;
         status_json(&self.status().await)
     }
 
@@ -190,6 +196,56 @@ impl<O: SystemOps + 'static> AssistantService<O> {
         self.switch(enabled, &emitter).await?;
         log_info!("AI brain turned {}", if enabled { "on" } else { "off" });
         status_json(&self.status().await)
+    }
+
+    /// A question about the web page the user is reading (ADR-014). Only
+    /// with the AI brain on; the answer is text to show, never an action.
+    async fn ask_about_page(&self, question: String, url: String, title: String, text: String) -> fdo::Result<String> {
+        let answer = |status, answer: String, message: String| PageAnswer {
+            schema: 1,
+            status,
+            answer,
+            message,
+        };
+        let question = question.trim().to_string();
+        if question.is_empty() || question.chars().count() > mados_api::PAGE_QUESTION_MAX {
+            return Err(fdo::Error::InvalidArgs("The question is empty or too long.".into()));
+        }
+        if !mados_core::web::is_web_url(&url) {
+            return Err(fdo::Error::InvalidArgs("Only web pages can be asked about.".into()));
+        }
+        let reply = if self.inner.provider_name() != "claude" {
+            answer(
+                PageAnswerStatus::BrainOff,
+                String::new(),
+                "Questions about pages need the AI brain. Turn it on in Settings → Assistant. Nothing was sent.".into(),
+            )
+        } else {
+            let brain = self
+                .page_brain
+                .lock()
+                .unwrap()
+                .get_or_insert_with(|| Arc::new(self.claude()))
+                .clone();
+            let title: String = title.chars().take(500).collect();
+            let text: String = text.chars().take(mados_api::PAGE_TEXT_MAX).collect();
+            let result = blocking::unblock(move || brain.ask_about_page(&question, &url, &title, &text)).await;
+            match result {
+                Ok(a) => {
+                    log_info!("answered a question about a web page");
+                    answer(PageAnswerStatus::Answered, a, String::new())
+                }
+                Err(e) => {
+                    log_notice!("could not answer a question about a web page: {e}");
+                    answer(
+                        PageAnswerStatus::Error,
+                        String::new(),
+                        format!("Claude could not answer: {e}."),
+                    )
+                }
+            }
+        };
+        serde_json::to_string(&reply).map_err(|e| fdo::Error::Failed(e.to_string()))
     }
 }
 

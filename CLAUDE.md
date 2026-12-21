@@ -18,6 +18,7 @@ OSTree) as base + MadOS-owned services and apps on top:
 - `apps/madosctl` — CLI; also emits boot markers for smoke tests
 - `apps/mados-first-run` — welcome window shown once per user at first login
 - `apps/mados-ask` — Ask bar: Meta+Space anywhere opens a bar that talks to the assistant (ADR-008)
+- `apps/mados-browser` — web browser on WebKitGTK; Ask panel sends a page to the assistant only on request (ADR-014)
 - `crates/mados-audio` — sound devices, volume/mute via the user's sound server (libpulse)
 - `crates/mados-display` — screens: resolution, refresh rate, scale via KWin's output protocols (ADR-013)
 - `image/` — Containerfile (bootc), `config.env`, `installer/` (ISO)

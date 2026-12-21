@@ -14,7 +14,7 @@ FROM ${BUILDER_IMAGE}:${FEDORA_VERSION} AS builder
 
 RUN dnf -y install --setopt=install_weak_deps=False \
         cargo rust gcc pkgconf-pkg-config \
-        gtk4-devel dbus-devel pulseaudio-libs-devel \
+        gtk4-devel webkitgtk6.0-devel dbus-devel pulseaudio-libs-devel \
         python3 librsvg2-tools \
     && dnf clean all
 
@@ -30,7 +30,8 @@ RUN --mount=type=cache,target=/root/.cargo/registry \
     && mkdir -p /out/bin \
     && cp target/release/madosctl target/release/mados-daemon \
           target/release/mados-ai target/release/mados-settings \
-          target/release/mados-first-run target/release/mados-ask /out/bin/
+          target/release/mados-first-run target/release/mados-ask \
+          target/release/mados-browser /out/bin/
 
 COPY scripts/stage-system.py scripts/product.py scripts/theme.py scripts/
 COPY system system
@@ -58,7 +59,10 @@ RUN python3 scripts/stage-system.py \
 FROM ${BASE_REF}
 
 # Upstream applications used as-is in 0.1 (see docs/architecture/overview.md):
-# Konsole (terminal), Dolphin (files), Firefox (browser).
+# Konsole (terminal), Dolphin (files), Firefox (a second browser, for sites
+# that need Chrome-only features or protected video, ADR-014).
+# webkitgtk6.0: the page engine of the MadOS browser (ADR-014), with
+# bubblewrap and xdg-dbus-proxy for its per-page sandbox.
 # steam-devices: udev rules that let Steam (a Flathub app, ADR-007) use game
 # controllers and VR headsets.
 # greenboot: boot health checks and automatic rollback of updates (ADR-004);
@@ -71,6 +75,7 @@ FROM ${BASE_REF}
 # default configuration blocks guest-exec/file RPCs.
 RUN dnf -y install --setopt=install_weak_deps=False \
         konsole dolphin firefox qemu-guest-agent steam-devices greenboot \
+        webkitgtk6.0 bubblewrap xdg-dbus-proxy \
         rsms-inter-fonts jetbrains-mono-fonts-all \
     && dnf clean all \
     && rm -rf /var/cache/* /var/lib/dnf /var/log/* /run/dnf

@@ -13,8 +13,9 @@ Boots an image in QEMU (UEFI) and checks, in order:
                 so a failing update would be rolled back (ADR-004)
   3. session    MADOS_SESSION_OK: an active Wayland/X11 user session of the
                 development user (--expect-user)
-     apps       MADOS_APPS (dev images): terminal, file manager, browser and
-                settings each started and claimed their D-Bus name
+     apps       MADOS_APPS (dev images): terminal, file manager, the MadOS
+                browser, Firefox and settings each started and claimed their
+                D-Bus name
      audio      MADOS_APPS audio=ok: sound card + PipeWire default sink
      sound      MADOS_APPS sound=ok: the Settings sound page's library lists an
                 output and an input on PipeWire, sets each as the default and
@@ -49,6 +50,11 @@ Boots an image in QEMU (UEFI) and checks, in order:
                 a scale change reached KWin and went back on "go back", and a
                 resolution change went back by itself when not kept
                 (ok-one-mode, still a pass, when the screen has one mode)
+     browser    MADOS_APPS browser_engine=ok browser_ask=ok (ADR-014): the
+                browser's engine self-test loaded a page in WebKit's sandboxed
+                web process and compiled the tracker blocker, and "search the
+                web for …" through the assistant started the browser (D-Bus
+                activation)
      askbar     MADOS_APPS ask_shortcut=meta+space, then Meta+Space pressed on
                 the VM's keyboard (QMP send-key) opens the Ask bar: MADOS_ASK
                 opened=ok (ADR-008); screenshot ask-bar.png, then Escape and
@@ -84,7 +90,7 @@ BOOT_RE = re.compile(r"MADOS_BOOT_OK ([^\r\n]*)\r?\n")
 SESSION_RE = re.compile(r"MADOS_SESSION_(OK|NONE) ?([^\r\n]*)\r?\n")
 APPS_RE = re.compile(r"MADOS_APPS(_NONE)? ([^\r\n]*)\r?\n")
 ASK_RE = re.compile(r"MADOS_ASK(_NONE)? ([^\r\n]*)\r?\n")
-APP_KEYS = ("terminal", "files", "browser", "settings")
+APP_KEYS = ("terminal", "files", "browser", "firefox", "settings")
 META_SPACE = [{"type": "qcode", "data": "meta_l"}, {"type": "qcode", "data": "spc"}]
 ESCAPE = [{"type": "qcode", "data": "esc"}]
 
@@ -394,6 +400,12 @@ def run(ns: argparse.Namespace) -> int:
                 found = res.get("display_found", "?")
                 report.add("display", "pass" if display in ("ok", "ok-one-mode") else "fail",
                            f"display={display} found={found}")
+            browser = {k: res.get(k) for k in ("browser_engine", "browser_ask")}
+            if all(v is None for v in browser.values()):
+                report.add("browser", "skip", "image predates the browser check")
+            else:
+                ok = all(v == "ok" for v in browser.values())
+                report.add("browser", "pass" if ok else "fail", " ".join(f"{k}={v}" for k, v in browser.items()))
             shortcut = res.get("ask_shortcut")
             if shortcut is None:
                 report.add("askbar", "skip", "image predates the Ask bar check")
@@ -413,6 +425,7 @@ def run(ns: argparse.Namespace) -> int:
             report.add("checkup", "skip", why)
             report.add("quiet", "skip", why)
             report.add("cleanup", "skip", why)
+            report.add("browser", "skip", why)
             report.add("askbar", "skip", why)
 
         # 4. network via guest agent

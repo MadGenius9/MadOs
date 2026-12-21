@@ -1,0 +1,4 @@
+[D-BUS Service]
+Name=org.mados.Browser
+Exec=/usr/bin/mados-browser --gapplication-service
+SystemdService=mados-browser.service

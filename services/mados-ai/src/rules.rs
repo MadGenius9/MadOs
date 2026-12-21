@@ -33,6 +33,53 @@ fn object_after(text: &str, markers: &[&str]) -> Option<String> {
     (!rest.is_empty()).then(|| rest.to_string())
 }
 
+const WEB_SEARCH_PREFIXES: &[&str] = &[
+    "search the web for ",
+    "search the internet for ",
+    "search online for ",
+    "search google for ",
+    "search duckduckgo for ",
+    "web search for ",
+    "web search ",
+    "google ",
+    "look up online ",
+];
+const WEB_OPEN_PREFIXES: &[&str] = &[
+    "open the website ",
+    "open website ",
+    "go to ",
+    "visit ",
+    "browse to ",
+    "take me to ",
+    "open ",
+];
+
+/// "Open youtube.com", "go to https://…", "search the web for …" (ADR-014).
+/// `input` is the original text (an address keeps its case), `t` its
+/// lowercase form.
+fn web_request(input: &str, t: &str) -> Option<Intent> {
+    for prefix in WEB_SEARCH_PREFIXES {
+        if let Some(q) = t.strip_prefix(prefix) {
+            let q = q.trim();
+            if !q.is_empty() {
+                return Some(Intent::SearchWeb { query: q.to_string() });
+            }
+        }
+    }
+    let raw = input.trim().trim_end_matches(['.', '?', '!', ',']).trim();
+    for prefix in WEB_OPEN_PREFIXES {
+        if t.starts_with(prefix) && raw.is_char_boundary(prefix.len()) {
+            let rest = raw[prefix.len()..].trim();
+            if let Some(mados_core::web::Target::Url(url)) = mados_core::web::resolve(rest) {
+                if mados_core::web::is_web_url(&url) {
+                    return Some(Intent::OpenWebsite { url });
+                }
+            }
+        }
+    }
+    None
+}
+
 fn first_number(text: &str) -> Option<u32> {
     let digits: String = text
         .chars()
@@ -532,6 +579,9 @@ pub fn parse(input: &str) -> Option<Intent> {
         });
     }
 
+    if let Some(intent) = web_request(input, t) {
+        return Some(intent);
+    }
     if let Some(page) = settings_page(t) {
         return Some(Intent::OpenSettings { page });
     }
@@ -739,6 +789,40 @@ mod tests {
 
     fn p(s: &str) -> Option<Intent> {
         parse(s)
+    }
+
+    #[test]
+    fn web_requests() {
+        let open = |u: &str| Some(Intent::OpenWebsite { url: u.into() });
+        assert_eq!(p("Open youtube.com"), open("https://youtube.com"));
+        assert_eq!(p("go to https://Example.com/Path."), open("https://Example.com/Path"));
+        assert_eq!(p("visit news.ycombinator.com"), open("https://news.ycombinator.com"));
+        assert_eq!(p("Open the website wikipedia.org!"), open("https://wikipedia.org"));
+        assert_eq!(
+            p("Search the web for cheap flights to Denver"),
+            Some(Intent::SearchWeb {
+                query: "cheap flights to denver".into()
+            })
+        );
+        assert_eq!(
+            p("google rust borrow checker"),
+            Some(Intent::SearchWeb {
+                query: "rust borrow checker".into()
+            })
+        );
+        // Not web addresses: apps, settings, scripts.
+        assert_eq!(p("open firefox"), Some(Intent::OpenApp { name: "firefox".into() }));
+        assert_eq!(
+            p("open javascript:alert(1)"),
+            Some(Intent::OpenApp {
+                name: "javascript:alert(1)".into()
+            })
+        );
+        assert!(!matches!(
+            p("open file:///etc/passwd"),
+            Some(Intent::OpenWebsite { .. })
+        ));
+        assert!(!matches!(p("go to wifi settings"), Some(Intent::OpenWebsite { .. })));
     }
 
     #[test]

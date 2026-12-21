@@ -57,14 +57,17 @@ const QT_META_SPACE: i32 = 0x1000_0000 | 0x20;
 const APPS: &[(&str, &str, &[&str], &str)] = &[
     ("terminal", "/usr/bin/konsole", &[], "org.kde.konsole"),
     ("files", "/usr/bin/dolphin", &[], "org.kde.dolphin"),
+    // The MadOS browser (ADR-014); Firefox stays installed as a second browser.
+    ("browser", BROWSER, &["--new-window"], "org.mados.Browser"),
     (
-        "browser",
+        "firefox",
         "/usr/bin/firefox",
         &["--new-instance", "about:blank"],
         "org.mozilla.firefox",
     ),
     ("settings", "/usr/bin/mados-settings", &[], "org.mados.Settings"),
 ];
+const BROWSER: &str = "/usr/bin/mados-browser";
 /// The app store (ADR-007): Discover and its D-Bus name.
 const STORE: (&str, &str) = (mados_core::store::DISCOVER, "org.kde.discover");
 const FLATPAK: &str = "/usr/bin/flatpak";
@@ -190,6 +193,15 @@ pub struct Report {
     /// `Virtual-1:1280x800@60,scale100,modes12`.
     #[serde(default)]
     pub display_found: String,
+    /// The browser's engine self-test (`mados-browser --self-test`: a page
+    /// loads in the sandboxed web process, its script runs, the tracker
+    /// blocker compiles): "ok", or what failed.
+    #[serde(default)]
+    pub browser_engine: String,
+    /// "Search the web for …" through the assistant started the browser by
+    /// D-Bus activation: "ok", or the reply status or step that failed.
+    #[serde(default)]
+    pub browser_ask: String,
 }
 
 /// Result of the Ask bar key-press check.
@@ -236,6 +248,8 @@ impl Report {
             ("theme", &self.theme),
             ("display", &self.display),
             ("display_found", &self.display_found),
+            ("browser_engine", &self.browser_engine),
+            ("browser_ask", &self.browser_ask),
         ] {
             if !v.is_empty() {
                 parts.push(format!("{k}={v}"));
@@ -482,6 +496,54 @@ fn check_assistant() -> String {
         Ok(reply) => token(&format!("{:?}", reply.status)),
         Err(e) => format!("error-{}", token(&e.to_string())),
     }
+}
+
+/// The browser's own engine self-test, as the session's user.
+fn check_browser_engine() -> String {
+    if !Path::new(BROWSER).exists() {
+        return "missing".into();
+    }
+    let out = Command::new(BROWSER)
+        .arg("--self-test")
+        .stdin(Stdio::null())
+        .stderr(Stdio::null())
+        .output();
+    match out {
+        Ok(o) => {
+            let text = String::from_utf8_lossy(&o.stdout);
+            let last = text.lines().last().unwrap_or("").trim();
+            if o.status.success() && last == "ok" {
+                "ok".into()
+            } else if last.is_empty() {
+                format!("exit-{}", o.status.code().unwrap_or(-1))
+            } else {
+                token(last)
+            }
+        }
+        Err(e) => format!("error-{}", token(&e.to_string())),
+    }
+}
+
+/// "Search the web for …" as a user would ask; the assistant must open the
+/// browser (D-Bus activation of `org.mados.Browser`).
+fn check_browser_ask(conn: &zbus::blocking::Connection) -> String {
+    let asked = (|| -> zbus::Result<mados_api::AssistantReply> {
+        let json = mados_api::AssistantProxyBlocking::new(conn)?.ask("search the web for the weather")?;
+        serde_json::from_str(&json).map_err(|e| zbus::Error::Failure(e.to_string()))
+    })();
+    match asked {
+        Ok(r) if r.status == mados_api::ReplyStatus::Done => {}
+        Ok(r) => return token(&format!("{:?}", r.status)),
+        Err(e) => return format!("error-{}", token(&e.to_string())),
+    }
+    let deadline = Instant::now() + Duration::from_secs(60);
+    while Instant::now() < deadline {
+        if bus_has_prefix(conn, mados_core::names::BROWSER_APP_ID) {
+            return "ok".into();
+        }
+        std::thread::sleep(Duration::from_millis(250));
+    }
+    "not-opened".into()
 }
 
 /// Asks the assistant what is wrong, as a user would, and lists what the
@@ -1023,6 +1085,10 @@ pub fn run(args: &[&str]) -> i32 {
             return 1;
         }
     };
+    // Before the app launches below start the browser: this one must start
+    // it through D-Bus activation, as the assistant does for a user.
+    let browser_ask = check_browser_ask(&conn);
+    let browser_engine = check_browser_engine();
     let mut results = Vec::new();
     let mut children = Vec::new();
     for (name, program, args, prefix) in APPS {
@@ -1083,11 +1149,13 @@ pub fn run(args: &[&str]) -> i32 {
         theme: check_theme(),
         display,
         display_found,
+        browser_engine,
+        browser_ask,
     };
     println!(
         "audio: {} daemon: {} bootc: {} assistant: {} first_run: {} kde_welcome: {} defaults: {} flathub: {} sound: {} \
          ask_shortcut: {} checkup: {} findings: {} dnd: {} night_light: {} cleanup: {} cleanup_found: {} theme: {} \
-         display: {} display_found: {}",
+         display: {} display_found: {} browser_engine: {} browser_ask: {}",
         report.audio,
         report.daemon,
         report.bootc,
@@ -1106,7 +1174,9 @@ pub fn run(args: &[&str]) -> i32 {
         report.cleanup_found,
         report.theme,
         report.display,
-        report.display_found
+        report.display_found,
+        report.browser_engine,
+        report.browser_ask
     );
     for mut c in children {
         let _ = c.kill();
@@ -1442,13 +1512,15 @@ mod tests {
             theme: "ok".into(),
             display: "ok".into(),
             display_found: "Virtual-1:1280x800@60,scale100,modes12".into(),
+            browser_engine: "ok".into(),
+            browser_ask: "ok".into(),
         };
         assert_eq!(
             r.marker(),
             "terminal=ok browser=running audio=ok daemon=ok bootc=ok first_run=running kde_welcome=absent defaults=ok \
              store=ok flathub=ok sound=ok ask_shortcut=meta+space checkup=ok checkup_findings=none \
              dnd=ok night_light=ok-nocolour cleanup=ok cleanup_found=system_logs:2,crash_reports:0,unused_runtimes:problem \
-             theme=ok display=ok display_found=Virtual-1:1280x800@60,scale100,modes12"
+             theme=ok display=ok display_found=Virtual-1:1280x800@60,scale100,modes12 browser_engine=ok browser_ask=ok"
         );
         let hr = mados_api::health::HealthReport {
             schema: 1,

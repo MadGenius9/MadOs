@@ -1,0 +1,14 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="128" height="128" viewBox="0 0 128 128">
+  <!-- Browser icon (ADR-014); colours are filled in from product.toml by scripts/stage-system.py. -->
+  <defs>
+    <linearGradient id="ring" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="@ACCENT@"/>
+      <stop offset="1" stop-color="@ACCENT2@"/>
+    </linearGradient>
+  </defs>
+  <rect x="6" y="6" width="116" height="116" rx="28" fill="@BACKGROUND@"/>
+  <circle cx="64" cy="64" r="40" fill="none" stroke="url(#ring)" stroke-width="9"/>
+  <ellipse cx="64" cy="64" rx="17" ry="40" fill="none" stroke="url(#ring)" stroke-width="4" opacity="0.55"/>
+  <path d="M24 64 H104" stroke="url(#ring)" stroke-width="4" opacity="0.55"/>
+  <path d="M70 26 L48 70 H63 L56 102 L82 54 H66 Z" fill="@GLOW@" stroke="@BACKGROUND@" stroke-width="3" stroke-linejoin="round"/>
+</svg>

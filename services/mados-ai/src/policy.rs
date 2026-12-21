@@ -84,6 +84,10 @@ pub fn capability(intent: &Intent) -> Capability {
         // launcher; the page itself asks before any change.
         Intent::OpenSettings { .. } => ("settings.open", ReadOnly, true),
         Intent::FindFile { .. } => ("files.search", ReadOnly, false),
+        // Shows a page in the browser, like the user typing the address; the
+        // system does not change (ADR-014).
+        Intent::OpenWebsite { .. } => ("web.open", ReadOnly, true),
+        Intent::SearchWeb { .. } => ("web.search", ReadOnly, true),
         Intent::OpenApp { .. } => ("apps.open", Settings, false),
         Intent::InstallApp { .. } => ("apps.install", Privileged, false),
         Intent::RunCommand { .. } => ("system.command", Forbidden, false),

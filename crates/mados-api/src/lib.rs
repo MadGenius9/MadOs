@@ -125,6 +125,42 @@ pub trait Assistant {
 
     /// Turns the brain on (needs a saved key) or off. Returns JSON [`BrainStatus`].
     fn set_brain_enabled(&self, enabled: bool) -> zbus::Result<String>;
+
+    /// Answers a question about a web page the user is looking at, from the
+    /// page's text (ADR-014). Needs the AI brain; changes nothing. Returns
+    /// JSON [`PageAnswer`].
+    fn ask_about_page(&self, question: &str, url: &str, title: &str, text: &str) -> zbus::Result<String>;
+}
+
+/// Longest page text `AskAboutPage` accepts, in characters; the browser cuts
+/// longer pages (most articles fit).
+pub const PAGE_TEXT_MAX: usize = 60_000;
+/// Longest question `AskAboutPage` accepts, in characters.
+pub const PAGE_QUESTION_MAX: usize = 2_000;
+
+/// Outcome of `AskAboutPage`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PageAnswerStatus {
+    /// `answer` holds Claude's answer (plain text).
+    Answered,
+    /// The AI brain is off: nothing was sent anywhere.
+    BrainOff,
+    /// Claude could not answer; `message` says why.
+    Error,
+}
+
+/// Answer to a question about a web page (wire format, schema 1).
+#[derive(Debug, Clone, Deserialize, Serialize, PartialEq)]
+pub struct PageAnswer {
+    pub schema: u32,
+    pub status: PageAnswerStatus,
+    /// Plain text, never markup; empty unless `Answered`.
+    #[serde(default)]
+    pub answer: String,
+    /// Readable explanation for `BrainOff` and `Error`.
+    #[serde(default)]
+    pub message: String,
 }
 
 /// State of the assistant's opt-in AI brain (Claude).
