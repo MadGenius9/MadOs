@@ -57,7 +57,7 @@ KDE Plasma (Fedora Kinoite) as a temporary bootstrap, and this README says so.
   check (greenboot + `madosctl health-check`) is retried and then rolled
   back; `make rollback-test` staged a deliberately broken update in a VM and
   the VM returned to the working version by itself.
-- **Updates** (run #125): `make update-test` let a VM find, download and
+- **Updates** (run #127): `make update-test` let a VM find, download and
   install the newest published signed image through MadOS's update service,
   boot it, and go back. An unsigned image was refused.
 - `make build`, `make test`: fmt/clippy clean, 57 Rust tests, 174 static
