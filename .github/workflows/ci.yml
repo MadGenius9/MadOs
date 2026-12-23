@@ -7,7 +7,12 @@
 #           and the rollback test.
 #           Optionally builds the experimental installer ISO.
 #
-#   publish pushes to master, after passing smoke and rollback tests: pushes the image,
+#           An installed system then updates itself from the published images.
+#
+#   update-published  manual runs with `update_from`: the update test, starting
+#           from an already published image instead of a new build.
+#
+#   publish pushes to master, after passing the VM tests: pushes the image,
 #           signed, to UPDATE_IMAGE_REF (image/config.env) on ghcr.io. Skipped
 #           until the signing secrets and public key exist
 #           (docs/development/publishing.md). Nothing else is published.
@@ -31,12 +36,16 @@ on:
         description: Upload the qcow2 disk image as an artifact (several GB)
         type: boolean
         default: false
+      update_from:
+        description: Only run the update test, starting from this published tag (e.g. dev-20261221.0407-5809e6469fc1)
+        type: string
+        default: ''
 
 permissions:
   contents: read
 
 concurrency:
-  group: ci-${{ github.ref }}
+  group: ci-${{ github.ref }}${{ inputs.update_from && '-update' }}
   cancel-in-progress: true
 
 env:
@@ -91,7 +100,7 @@ jobs:
 
   image:
     needs: checks
-    if: github.event_name == 'workflow_dispatch' || (github.event_name == 'push' && github.ref == 'refs/heads/master')
+    if: (github.event_name == 'workflow_dispatch' && !inputs.update_from) || (github.event_name == 'push' && github.ref == 'refs/heads/master')
     runs-on: ubuntu-24.04
     timeout-minutes: 180
     permissions:
@@ -163,7 +172,12 @@ jobs:
               | cut -c1-240 | tail -60 || true
           fi
 
-      # Only what passed the smoke and rollback tests, only from master, only signed. The
+      # The built system follows the published channel, installs its newest image
+      # through mados-daemon, boots it and undoes it (ADR-004).
+      - name: Update test (an installed system updates itself)
+        run: make update-test
+
+      # Only what passed the VM tests, only from master, only signed. The
       # registry login is the workflow's own GITHUB_TOKEN; the signing key is a
       # repository secret (docs/development/publishing.md).
       - name: Publish signed image
@@ -240,6 +254,10 @@ jobs:
             mkdir -p results/rollback
             cp out/rollback/report.json out/rollback/serial.log out/rollback/qemu.log results/rollback/ 2>/dev/null || true
           fi
+          if [ -d out/update ]; then
+            mkdir -p results/update
+            cp out/update/report.json out/update/serial.log out/update/qemu.log results/update/ 2>/dev/null || true
+          fi
           if [ -d out/iso-install ]; then
             mkdir -p results/iso-install
             cp out/iso-install/serial.log results/iso-install/install-serial.log 2>/dev/null || true
@@ -271,3 +289,45 @@ jobs:
             out/*.qcow2.sha256
           retention-days: 3
           compression-level: 6
+
+  update-published:
+    if: github.event_name == 'workflow_dispatch' && inputs.update_from != ''
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Free disk space
+        run: sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL
+
+      - name: Install VM tooling
+        timeout-minutes: 10
+        run: |
+          sudo apt-get update -q -o Acquire::Retries=3 -o Acquire::http::Timeout=30
+          sudo apt-get install -y -q -o Acquire::Retries=3 -o Acquire::http::Timeout=30 --no-install-recommends \
+            podman qemu-system-x86 qemu-utils ovmf openssl
+          sudo chmod 0666 /dev/kvm
+
+      - name: Disk image from the published image
+        env:
+          TAG: ${{ inputs.update_from }}
+        run: |
+          ref="$(. image/config.env && echo "$UPDATE_IMAGE_REF"):$TAG"
+          sudo podman pull --quiet "$ref"
+          mkdir -p out
+          echo "$ref" > out/image-ref
+          echo "$TAG" > out/build-id
+          make disk
+
+      - name: Update test (an installed system updates itself)
+        run: make update-test
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: mados-update-${{ github.run_number }}
+          path: |
+            out/update/report.json
+            out/update/serial.log
+            out/update/qemu.log
+          retention-days: 14

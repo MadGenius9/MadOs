@@ -33,7 +33,7 @@ ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "scripts"))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import vm  # noqa: E402
-from vm_smoke import BOOT_RE, Report, Serial, boot_diagnostics, fields, finish  # noqa: E402
+from vm_smoke import BOOT_RE, Report, Serial, boot_diagnostics, fields, finish, guest_agent  # noqa: E402
 
 CREDENTIAL = "mados.rollback-test"
 TEST_RE = re.compile(r"MADOS_ROLLBACK_TEST ([^\r\n]*)\r?\n")
@@ -114,15 +114,19 @@ def run(ns: argparse.Namespace) -> int:
 
         # 4. shutdown of the restored system
         if proc.poll() is None:
+            # Not the power button: once Plasma runs it handles the button
+            # itself, and the VM stayed on (CI run #123).
             try:
-                vm.Qmp(cfg.qmp_sock).execute("system_powerdown")
+                ga = guest_agent(cfg, 60)
+                if ga:
+                    ga.execute("guest-shutdown", expect_reply=False, mode="powerdown")
             except (OSError, ConnectionError, RuntimeError, TimeoutError):
                 pass
         try:
             proc.wait(timeout=ns.shutdown_timeout)
             report.add("shutdown", "pass" if proc.returncode == 0 else "fail", f"qemu exit={proc.returncode}")
         except subprocess.TimeoutExpired:
-            report.add("shutdown", "fail", f"VM still running {ns.shutdown_timeout}s after the power button")
+            report.add("shutdown", "fail", f"VM still running {ns.shutdown_timeout}s after the shutdown request")
         return finish(report, workdir, proc, serial)
     finally:
         if proc.poll() is None:

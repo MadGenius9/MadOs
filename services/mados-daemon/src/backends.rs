@@ -102,9 +102,16 @@ impl PowerBackend for LogindPower {
     }
 }
 
-/// Reads deployment status from `bootc status`.
+/// Reads deployment status from `bootc status` and runs `bootc upgrade` and
+/// `bootc rollback`.
+///
+/// Those two run in their own transient unit (`systemd-run --wait`), not in
+/// the daemon's sandbox: `RestrictSUIDSGID=` answers openat2 with ENOSYS and
+/// refuses set-uid files such as sudo, and `NoNewPrivileges=` keeps SELinux
+/// from giving bootc its own domain (ADR-004, "Updates from Settings").
 pub struct BootcUpdates {
     pub bootc: PathBuf,
+    pub systemd_run: PathBuf,
     pub timeout: Duration,
 }
 
@@ -112,6 +119,7 @@ impl Default for BootcUpdates {
     fn default() -> Self {
         Self {
             bootc: PathBuf::from("/usr/bin/bootc"),
+            systemd_run: PathBuf::from("/usr/bin/systemd-run"),
             timeout: Duration::from_secs(30),
         }
     }
@@ -122,6 +130,20 @@ const STAGE_TIMEOUT: Duration = Duration::from_secs(60 * 60);
 /// Upper bound for fetching update metadata or switching deployments.
 const CHECK_TIMEOUT: Duration = Duration::from_secs(5 * 60);
 
+impl BootcUpdates {
+    /// Runs `bootc args` in its own unit; its output comes back through pipes.
+    fn run_in_unit(systemd_run: &Path, bootc: &Path, args: &[&str], timeout: Duration) -> Result<String, String> {
+        let limit = format!("--property=RuntimeMaxSec={}", timeout.as_secs());
+        let mut full = vec!["--quiet", "--collect", "--wait", "--pipe", &limit, "--"];
+        let path = bootc.to_string_lossy();
+        full.push(&path);
+        full.extend(args);
+        let name = format!("bootc {}", args.join(" "));
+        // systemd ends the unit at the limit; stop waiting only after that.
+        run_checked(systemd_run, &full, &name, timeout + Duration::from_secs(30))
+    }
+}
+
 impl UpdateBackend for BootcUpdates {
     fn status(&self) -> BoxFuture<'_, UpdateStatus> {
         let bootc = self.bootc.clone();
@@ -130,29 +152,29 @@ impl UpdateBackend for BootcUpdates {
     }
 
     fn check(&self) -> BoxFuture<'_, Result<UpdateStatus, String>> {
-        let bootc = self.bootc.clone();
+        let (systemd_run, bootc) = (self.systemd_run.clone(), self.bootc.clone());
         let timeout = self.timeout;
         Box::pin(blocking::unblock(move || {
             // Fetches metadata only; bootc records the result as cachedUpdate.
-            run_bootc(&bootc, &["upgrade", "--check"], CHECK_TIMEOUT)?;
+            Self::run_in_unit(&systemd_run, &bootc, &["upgrade", "--check"], CHECK_TIMEOUT)?;
             Ok(run_bootc_status(&bootc, timeout))
         }))
     }
 
     fn stage(&self) -> BoxFuture<'_, Result<String, String>> {
-        let bootc = self.bootc.clone();
+        let (systemd_run, bootc) = (self.systemd_run.clone(), self.bootc.clone());
         Box::pin(blocking::unblock(move || {
             // No --apply: the new deployment takes effect at the next boot,
             // never as an automatic reboot.
-            run_bootc(&bootc, &["upgrade"], STAGE_TIMEOUT)?;
+            Self::run_in_unit(&systemd_run, &bootc, &["upgrade"], STAGE_TIMEOUT)?;
             Ok("Update installed. Restart to use it; the current version stays available for rollback.".into())
         }))
     }
 
     fn rollback(&self) -> BoxFuture<'_, Result<String, String>> {
-        let bootc = self.bootc.clone();
+        let (systemd_run, bootc) = (self.systemd_run.clone(), self.bootc.clone());
         Box::pin(blocking::unblock(move || {
-            run_bootc(&bootc, &["rollback"], CHECK_TIMEOUT)?;
+            Self::run_in_unit(&systemd_run, &bootc, &["rollback"], CHECK_TIMEOUT)?;
             Ok("Rollback prepared. Restart to boot the previous version.".into())
         }))
     }
@@ -172,11 +194,16 @@ fn run_bootc(bootc: &Path, args: &[&str], timeout: Duration) -> Result<String, S
     if !bootc.exists() {
         return Err("bootc is not installed; this system is not image-based".into());
     }
-    match run_program(bootc, args, timeout, b"")? {
+    run_checked(bootc, args, &format!("bootc {}", args.join(" ")), timeout)
+}
+
+/// Runs `program` and returns its stdout; failures are logged as `name`'s.
+fn run_checked(program: &Path, args: &[&str], name: &str, timeout: Duration) -> Result<String, String> {
+    match run_program(program, args, timeout, b"")? {
         (true, out, _) => Ok(out),
         (false, _, err) => {
-            log_warn!("bootc {} failed: {err}", args.join(" "));
-            Err(format!("bootc {} failed: {err}", args.join(" ")))
+            log_warn!("{name} failed: {err}");
+            Err(format!("{name} failed: {err}"))
         }
     }
 }
@@ -202,7 +229,13 @@ fn run_program(
             .args(args)
             // Output is parsed and logged; keep it in one language.
             .env("LC_ALL", "C")
-            .stdin(Stdio::piped())
+            // Without input no pipe: systemd-run hands its stdin to systemd,
+            // and SELinux does not let systemd read a service's pipe.
+            .stdin(if input.is_empty() {
+                Stdio::null()
+            } else {
+                Stdio::piped()
+            })
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
             .spawn()
@@ -628,11 +661,24 @@ mod tests {
         path
     }
 
+    /// A stand-in for systemd-run: logs its options, then runs the command.
+    fn fake_systemd_run(dir: &std::path::Path) -> PathBuf {
+        script(
+            dir,
+            "systemd-run",
+            &format!(
+                "while [ \"$1\" != -- ]; do echo \"$1\" >> '{}'; shift; done\nshift\nexec \"$@\"",
+                dir.join("unit.log").display()
+            ),
+        )
+    }
+
     #[test]
     fn check_stage_and_rollback_use_fixed_bootc_commands() {
         let d = tempfile::tempdir().unwrap();
         let b = BootcUpdates {
             bootc: fake_bootc(d.path(), false),
+            systemd_run: fake_systemd_run(d.path()),
             timeout: Duration::from_secs(10),
         };
         let st = zbus::block_on(b.check()).unwrap();
@@ -654,6 +700,10 @@ mod tests {
                 "rollback"
             ]
         );
+        // Upgrade and rollback run in their own unit, status in the daemon.
+        let unit = std::fs::read_to_string(d.path().join("unit.log")).unwrap();
+        assert_eq!(unit.lines().filter(|l| *l == "--wait").count(), 3);
+        assert!(unit.lines().any(|l| l == "--property=RuntimeMaxSec=3600"), "{unit}");
     }
 
     #[test]
@@ -661,6 +711,7 @@ mod tests {
         let d = tempfile::tempdir().unwrap();
         let b = BootcUpdates {
             bootc: fake_bootc(d.path(), true),
+            systemd_run: fake_systemd_run(d.path()),
             timeout: Duration::from_secs(10),
         };
         let err = zbus::block_on(b.stage()).unwrap_err();

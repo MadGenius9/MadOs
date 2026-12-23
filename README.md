@@ -57,6 +57,9 @@ KDE Plasma (Fedora Kinoite) as a temporary bootstrap, and this README says so.
   check (greenboot + `madosctl health-check`) is retried and then rolled
   back; `make rollback-test` staged a deliberately broken update in a VM and
   the VM returned to the working version by itself.
+- **Updates** (run #125): `make update-test` let a VM find, download and
+  install the newest published signed image through MadOS's update service,
+  boot it, and go back. An unsigned image was refused.
 - `make build`, `make test`: fmt/clippy clean, 57 Rust tests, 174 static
   configuration checks, reproducibility check of generated files, QEMU
   harness self-test.
@@ -145,8 +148,8 @@ Development images log in automatically as `mados`; the password for
   ([docs/security.md](docs/security.md)). Never expose them to untrusted
   networks.
 - Signed update images are published to `ghcr.io/madgenius9/mados:dev` by
-  every passing `master` CI run (first in run #107); upgrading an installed
-  system from them is not verified yet
+  every passing `master` CI run. Images built before 2026-12-22 cannot
+  update from Settings: run `sudo bootc upgrade` once on them and restart
   ([docs/development/publishing.md](docs/development/publishing.md)).
 
 ## Roadmap

@@ -10,11 +10,10 @@ ExecStart=/usr/libexec/mados/mados-daemon
 SyslogIdentifier=mados-daemon
 Restart=on-failure
 
-# Hardening. The daemon runs bootc (status, upgrade, rollback) after its own
-# polkit check, so its sandbox must let bootc reach the image registry and
-# write the OSTree repository (/sysroot) and boot entries (/boot). That rules
-# out PrivateNetwork= and ProtectSystem=; see docs/security.md. A dedicated,
-# tighter update helper unit is planned (M7).
+# Hardening. `bootc upgrade` and `bootc rollback` cannot work under it, so the
+# daemon runs them in transient units of their own after its polkit check
+# (ADR-004). It still runs `bootc status` and the "Free up space" clean-up
+# itself; see docs/security.md.
 NoNewPrivileges=yes
 ProtectHome=yes
 PrivateTmp=yes

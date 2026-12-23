@@ -52,13 +52,16 @@ protection, `RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6 AF_NETLINK`,
 `MemoryDenyWriteExecute`, `SystemCallArchitectures=native`. Its D-Bus policy
 lets only root own `org.mados.System1`.
 
-**Deliberately not set:** `PrivateNetwork=` and `ProtectSystem=`. The daemon
-runs `bootc upgrade`/`rollback` (after polkit admin authorization), and
-bootc must reach the image registry and write `/sysroot` (OSTree
-repository) and `/boot` (boot entries). These were set in the first 0.1
-draft, which would have broken updates on a real system. Planned (M7): move
-the bootc mutations into a separate, socket- or D-Bus-activated helper unit
-so the long-running daemon can be sandboxed again.
+`bootc upgrade` and `bootc rollback` do **not** run in this sandbox. After
+polkit admin authorization (`upgrade --check`: the check action) the daemon
+starts them with `systemd-run --wait`, with fixed arguments, in a transient
+unit without hardening, where SELinux gives bootc its own domain
+(`install_t`). bootc has to write set-uid files, SELinux labels, `/sysroot`
+and `/boot`; the daemon's sandbox refuses that, and until 2026-12-22 it broke
+every update from Settings (ADR-004). The unit ends with the command.
+
+**Still not set** on the daemon: `PrivateNetwork=` and `ProtectSystem=`. They
+were left out for bootc and may be possible now; not tried yet.
 
 "Free up space" (ADR-011) adds deletions by the daemon, after polkit
 `org.mados.system.cleanup` (administrator): archived journal files through
