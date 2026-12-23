@@ -109,10 +109,12 @@ does not know yet.
 
 **Decision.** The daemon keeps its sandbox and runs `bootc upgrade
 [--check]` and `bootc rollback` in transient units: `systemd-run --quiet
---collect --wait --pipe --property=RuntimeMaxSec=… -- /usr/bin/bootc …`.
-systemd starts bootc as it does in bootc's own update service. The call has
-no stdin pipe: SELinux does not let systemd read a service's pipe, and
-systemd then drops the connection ("Remote peer disconnected", CI run #119).
+--collect --wait --unit=mados-bootc-… --property=RuntimeMaxSec=… --
+/usr/bin/bootc …`. systemd starts bootc as it does in bootc's own update
+service. bootc writes to the journal, and the daemon reads its error there.
+`systemd-run --pipe` would be simpler, but it hands the caller's pipes to
+systemd, which dropped the connection in the VM (CI runs #119 and #125; in
+#119 the log shows the SELinux denial).
 
 **Alternatives.** Removing `RestrictSUIDSGID=` and `NoNewPrivileges=` from
 the daemon weakens a long-running root service for a command that runs

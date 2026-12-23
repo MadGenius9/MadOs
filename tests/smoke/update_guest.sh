@@ -18,7 +18,7 @@ state=/var/lib/mados-update-test
 
 marker() { echo "MADOS_UPDATE_TEST $*"; }
 fail() {
-    journalctl -b -o cat --no-pager -n 25 -u mados-daemon.service | cut -c1-600 | sed 's/^/MADOS_UPDATE_LOG daemon: /'
+    journalctl -b -o cat --no-pager -n 40 -u mados-daemon.service -u 'mados-bootc-*' | cut -c1-600 | sed 's/^/MADOS_UPDATE_LOG daemon: /'
     journalctl -b -o cat --no-pager _TRANSPORT=audit --grep 'avc: +denied' | grep -v 'comm="chcon"' | tail -n 12 | cut -c1-400 | sed 's/^/MADOS_UPDATE_LOG /'
     marker "result=fail $*"
     # From here, not with the power button: Plasma handles that itself.

@@ -109,9 +109,11 @@ impl PowerBackend for LogindPower {
 /// the daemon's sandbox: `RestrictSUIDSGID=` answers openat2 with ENOSYS and
 /// refuses set-uid files such as sudo, and `NoNewPrivileges=` keeps SELinux
 /// from giving bootc its own domain (ADR-004, "Updates from Settings").
+#[derive(Clone)]
 pub struct BootcUpdates {
     pub bootc: PathBuf,
     pub systemd_run: PathBuf,
+    pub journalctl: PathBuf,
     pub timeout: Duration,
 }
 
@@ -120,6 +122,7 @@ impl Default for BootcUpdates {
         Self {
             bootc: PathBuf::from("/usr/bin/bootc"),
             systemd_run: PathBuf::from("/usr/bin/systemd-run"),
+            journalctl: PathBuf::from("/usr/bin/journalctl"),
             timeout: Duration::from_secs(30),
         }
     }
@@ -131,16 +134,36 @@ const STAGE_TIMEOUT: Duration = Duration::from_secs(60 * 60);
 const CHECK_TIMEOUT: Duration = Duration::from_secs(5 * 60);
 
 impl BootcUpdates {
-    /// Runs `bootc args` in its own unit; its output comes back through pipes.
-    fn run_in_unit(systemd_run: &Path, bootc: &Path, args: &[&str], timeout: Duration) -> Result<String, String> {
-        let limit = format!("--property=RuntimeMaxSec={}", timeout.as_secs());
-        let mut full = vec!["--quiet", "--collect", "--wait", "--pipe", &limit, "--"];
-        let path = bootc.to_string_lossy();
-        full.push(&path);
-        full.extend(args);
+    /// Runs `bootc args` in its own unit and waits for it. The unit writes to
+    /// the journal, not to pipes of the daemon: systemd would have to take
+    /// those over, and SELinux refused that in the VM test.
+    fn run_in_unit(&self, args: &[&str], timeout: Duration) -> Result<(), String> {
         let name = format!("bootc {}", args.join(" "));
+        let unit = format!("mados-{}.service", name.replace(" --", "-").replace(' ', "-"));
+        let unit_arg = format!("--unit={unit}");
+        let limit = format!("--property=RuntimeMaxSec={}", timeout.as_secs());
+        let bootc = self.bootc.to_string_lossy();
+        let mut full = vec!["--quiet", "--collect", "--wait", &unit_arg, &limit, "--", &bootc];
+        full.extend(args);
         // systemd ends the unit at the limit; stop waiting only after that.
-        run_checked(systemd_run, &full, &name, timeout + Duration::from_secs(30))
+        let (ok, _, err) = run_program(&self.systemd_run, &full, timeout + Duration::from_secs(30), b"")?;
+        if ok {
+            return Ok(());
+        }
+        // systemd-run explains itself only when the unit did not start.
+        let reason = if err.is_empty() { self.last_message(&unit) } else { err };
+        log_warn!("{name} failed: {reason}");
+        Err(format!("{name} failed: {reason}"))
+    }
+
+    /// The last line a unit's process wrote to the journal: bootc's error.
+    fn last_message(&self, unit: &str) -> String {
+        let source = format!("_SYSTEMD_UNIT={unit}");
+        let args = ["--boot", "--no-pager", "--output=cat", "--lines=1", &source];
+        match run_program(&self.journalctl, &args, self.timeout, b"") {
+            Ok((true, out, _)) if !out.trim().is_empty() => out.trim().to_string(),
+            _ => format!("see `journalctl -u {unit}`"),
+        }
     }
 }
 
@@ -152,29 +175,28 @@ impl UpdateBackend for BootcUpdates {
     }
 
     fn check(&self) -> BoxFuture<'_, Result<UpdateStatus, String>> {
-        let (systemd_run, bootc) = (self.systemd_run.clone(), self.bootc.clone());
-        let timeout = self.timeout;
+        let this = self.clone();
         Box::pin(blocking::unblock(move || {
             // Fetches metadata only; bootc records the result as cachedUpdate.
-            Self::run_in_unit(&systemd_run, &bootc, &["upgrade", "--check"], CHECK_TIMEOUT)?;
-            Ok(run_bootc_status(&bootc, timeout))
+            this.run_in_unit(&["upgrade", "--check"], CHECK_TIMEOUT)?;
+            Ok(run_bootc_status(&this.bootc, this.timeout))
         }))
     }
 
     fn stage(&self) -> BoxFuture<'_, Result<String, String>> {
-        let (systemd_run, bootc) = (self.systemd_run.clone(), self.bootc.clone());
+        let this = self.clone();
         Box::pin(blocking::unblock(move || {
             // No --apply: the new deployment takes effect at the next boot,
             // never as an automatic reboot.
-            Self::run_in_unit(&systemd_run, &bootc, &["upgrade"], STAGE_TIMEOUT)?;
+            this.run_in_unit(&["upgrade"], STAGE_TIMEOUT)?;
             Ok("Update installed. Restart to use it; the current version stays available for rollback.".into())
         }))
     }
 
     fn rollback(&self) -> BoxFuture<'_, Result<String, String>> {
-        let (systemd_run, bootc) = (self.systemd_run.clone(), self.bootc.clone());
+        let this = self.clone();
         Box::pin(blocking::unblock(move || {
-            Self::run_in_unit(&systemd_run, &bootc, &["rollback"], CHECK_TIMEOUT)?;
+            this.run_in_unit(&["rollback"], CHECK_TIMEOUT)?;
             Ok("Rollback prepared. Restart to boot the previous version.".into())
         }))
     }
@@ -194,16 +216,11 @@ fn run_bootc(bootc: &Path, args: &[&str], timeout: Duration) -> Result<String, S
     if !bootc.exists() {
         return Err("bootc is not installed; this system is not image-based".into());
     }
-    run_checked(bootc, args, &format!("bootc {}", args.join(" ")), timeout)
-}
-
-/// Runs `program` and returns its stdout; failures are logged as `name`'s.
-fn run_checked(program: &Path, args: &[&str], name: &str, timeout: Duration) -> Result<String, String> {
-    match run_program(program, args, timeout, b"")? {
+    match run_program(bootc, args, timeout, b"")? {
         (true, out, _) => Ok(out),
         (false, _, err) => {
-            log_warn!("{name} failed: {err}");
-            Err(format!("{name} failed: {err}"))
+            log_warn!("bootc {} failed: {err}", args.join(" "));
+            Err(format!("bootc {} failed: {err}", args.join(" ")))
         }
     }
 }
@@ -229,13 +246,7 @@ fn run_program(
             .args(args)
             // Output is parsed and logged; keep it in one language.
             .env("LC_ALL", "C")
-            // Without input no pipe: systemd-run hands its stdin to systemd,
-            // and SELinux does not let systemd read a service's pipe.
-            .stdin(if input.is_empty() {
-                Stdio::null()
-            } else {
-                Stdio::piped()
-            })
+            .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
             .spawn()
@@ -661,26 +672,36 @@ mod tests {
         path
     }
 
-    /// A stand-in for systemd-run: logs its options, then runs the command.
+    /// A stand-in for systemd-run: logs its options, then runs the command
+    /// with its output in the "journal", journal.log.
     fn fake_systemd_run(dir: &std::path::Path) -> PathBuf {
         script(
             dir,
             "systemd-run",
             &format!(
-                "while [ \"$1\" != -- ]; do echo \"$1\" >> '{}'; shift; done\nshift\nexec \"$@\"",
-                dir.join("unit.log").display()
+                "cd '{}'\nwhile [ \"$1\" != -- ]; do echo \"$1\" >> unit.log; shift; done\nshift\nexec \"$@\" >> journal.log 2>&1",
+                dir.display()
             ),
         )
+    }
+
+    fn fake_updates(dir: &std::path::Path, fail_upgrade: bool) -> BootcUpdates {
+        BootcUpdates {
+            bootc: fake_bootc(dir, fail_upgrade),
+            systemd_run: fake_systemd_run(dir),
+            journalctl: script(
+                dir,
+                "journalctl",
+                &format!("tail -n 1 '{}'", dir.join("journal.log").display()),
+            ),
+            timeout: Duration::from_secs(10),
+        }
     }
 
     #[test]
     fn check_stage_and_rollback_use_fixed_bootc_commands() {
         let d = tempfile::tempdir().unwrap();
-        let b = BootcUpdates {
-            bootc: fake_bootc(d.path(), false),
-            systemd_run: fake_systemd_run(d.path()),
-            timeout: Duration::from_secs(10),
-        };
+        let b = fake_updates(d.path(), false);
         let st = zbus::block_on(b.check()).unwrap();
         assert!(st.available);
         let upd = st.cached_update.expect("cached update parsed");
@@ -704,16 +725,21 @@ mod tests {
         let unit = std::fs::read_to_string(d.path().join("unit.log")).unwrap();
         assert_eq!(unit.lines().filter(|l| *l == "--wait").count(), 3);
         assert!(unit.lines().any(|l| l == "--property=RuntimeMaxSec=3600"), "{unit}");
+        let names: Vec<_> = unit.lines().filter_map(|l| l.strip_prefix("--unit=")).collect();
+        assert_eq!(
+            names,
+            [
+                "mados-bootc-upgrade-check.service",
+                "mados-bootc-upgrade.service",
+                "mados-bootc-rollback.service"
+            ]
+        );
     }
 
     #[test]
     fn failed_upgrade_reports_stderr() {
         let d = tempfile::tempdir().unwrap();
-        let b = BootcUpdates {
-            bootc: fake_bootc(d.path(), true),
-            systemd_run: fake_systemd_run(d.path()),
-            timeout: Duration::from_secs(10),
-        };
+        let b = fake_updates(d.path(), true);
         let err = zbus::block_on(b.stage()).unwrap_err();
         assert!(err.contains("registry unreachable"), "{err}");
         assert!(
