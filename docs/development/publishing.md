@@ -6,7 +6,7 @@ only signed. Design and reasoning: [ADR-004](../architecture/ADR-004-updates.md)
 
 ## What happens
 
-On every push to `master` whose smoke test passes, the CI `image` job's
+On every push to `master` whose VM tests (smoke, rollback, update) pass, the CI `image` job's
 **Publish signed image** step runs `make publish`
 (`scripts/publish-image.sh`):
 
@@ -75,6 +75,9 @@ they can still update to the first signed image; from that image on they
 require signatures. Systems made from the qcow2 disk image track the local
 build (`localhost/mados-dev`); move one to the published channel with
 `sudo bootc switch ghcr.io/madgenius9/mados:dev`.
+
+Images built before 2026-12-22 cannot update from Settings (ADR-004,
+"Updates from Settings"). Run `sudo bootc upgrade` once on them and restart.
 
 ## Rotating or revoking the key
 

@@ -52,6 +52,9 @@ Lessons that are easy to break again:
   goes through the journal (prompt lines held back; anaconda_tui.py).
 - The boot report prints SELinux denials as `MADOS_AVC`; smoke markers are
   matched as complete lines.
+- `bootc upgrade`/`rollback` run in transient units (`systemd-run`), never in
+  mados-daemon's sandbox, which breaks them (ADR-004); `make update-test`
+  updates a VM from the published images.
 - Updates: the base image is pinned by digest (`make update-base`); CI
   publishes to ghcr.io only signed (podman sigstore signing, not `cosign
   sign`, whose v3 default bundle format containers/image may not read). Never commit a
@@ -74,7 +77,7 @@ make test             # fmt + clippy -D warnings + cargo test + config validatio
 make test-unit | test-lint | test-config | test-harness
 sh scripts/repro-check.sh
 make image disk iso   # need root podman + network access to quay.io/Fedora/ghcr.io
-make vm | vm-iso | smoke
+make vm | vm-iso | smoke | rollback-test | update-test
 python3 scripts/product.py get product.name   # product values for shell code
 ```
 

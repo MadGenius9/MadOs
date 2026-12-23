@@ -10,6 +10,7 @@
 | Image build | `make image disk` | Fedora network access + root podman | the image builds and passes `bootc container lint` |
 | VM smoke | `make smoke` | needs a built disk; KVM strongly recommended | see below |
 | Rollback | `make rollback-test` | needs a built dev disk; KVM strongly recommended | a deliberately broken update is rolled back automatically (see below) |
+| Update | `make update-test` | needs a built dev disk and network access to ghcr.io; KVM strongly recommended | an installed system updates itself from the published signed images and goes back (see below) |
 
 `make test` runs lint, unit, config and harness layers.
 
@@ -145,10 +146,35 @@ serial console:
    rollback is queued, and the journal shows red boots and the rollback.
    - **restored** — the restored system finishes booting: `greenboot=green`
      and no failed units.
-4. **shutdown** — ACPI power button; QEMU exits with status 0.
+4. **shutdown** — guest-agent power-off; QEMU exits with status 0.
 
 The result is in `out/rollback/report.json`. It takes several boots (about
 6–10 minutes with KVM). CI runs it after the smoke test, before publishing.
+
+## Update test (`make update-test`)
+
+`tests/smoke/update_test.py` boots the newest dev `out/*.qcow2` and lets it
+update itself from the published channel (`ghcr.io/…:dev`, `--target` for
+another). The guest half, `update_guest.sh`, is not part of any image: the VM
+gets it as SMBIOS system credentials, with a unit that systemd generates from
+them, so published images can be tested unchanged.
+
+1. **offered** — the system follows the channel as an ISO installation does,
+   and `CheckForUpdate` on `org.mados.System1` finds the published image.
+   - **unsigned-refused** — `bootc switch` to an unsigned image in the same
+     repository (the signature object of the update) is refused.
+   - **staged** — `StartUpdate` downloads and stages the update.
+2. **updated** — the published image booted, greenboot is green, and the first
+   image is the rollback; then `bootc rollback`.
+3. **undone** — the first image booted again, healthy, and its `StartRollback`
+   queues a rollback.
+4. **shutdown** — the guest powers off.
+
+It takes about 3 minutes with KVM and needs the network. CI runs it before
+publishing, so an image that cannot update is never published. A manual CI run
+with `update_from` set to a published tag runs only this test, starting from
+that image. The tag must have the fix of 2026-12-22 (ADR-004). The result is
+in `out/update/report.json`.
 
 ## Installer ISO test (`make iso-test`)
 

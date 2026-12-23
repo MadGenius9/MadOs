@@ -4,7 +4,8 @@
 //!
 //! * No shell. External programs are run by absolute path with fixed
 //!   arguments (`bootc status|upgrade [--check]|rollback`, `journalctl
-//!   --vacuum-time=14d`, `flatpak uninstall --system --unused`).
+//!   --vacuum-time=14d`, `flatpak uninstall --system --unused`). `bootc upgrade` and `rollback`
+//!   run in their own transient unit, outside the daemon's sandbox (ADR-004).
 //! * Every privileged method authorizes the **calling** D-Bus peer with
 //!   polkit before acting; the daemon's own root identity is never used as
 //!   the authorization subject.

@@ -38,19 +38,19 @@ MadOS uses **bootc (OSTree)** deployments (ADR-001):
 |---|---|
 | A/B deployments, manual rollback (`sudo bootc rollback`, boot menu) | provided by bootc (upstream) |
 | Deployment status in Settings → Updates and `madosctl update-status` | implemented (via mados-daemon) |
-| Check for updates from Settings (`CheckForUpdate`, bootc `cachedUpdate`) | implemented; polkit `org.mados.system.updates.check` (active user) |
-| Install update from Settings (`StartUpdate` → `bootc upgrade`, staged for next boot, never auto-reboots) | implemented; polkit `org.mados.system.updates.apply` (admin auth); verified against a simulated bootc, unverified on a real bootc system |
-| Roll back from Settings (`StartRollback` → `bootc rollback`) | implemented; same polkit action; same verification status |
+| Check for updates from Settings (`CheckForUpdate`, bootc `cachedUpdate`) | **verified in a VM** (`make update-test`); polkit `org.mados.system.updates.check` (active user) |
+| Install update from Settings (`StartUpdate` → `bootc upgrade`, staged for next boot, never auto-reboots) | implemented; polkit `org.mados.system.updates.apply` (admin auth); **verified in a VM** against the published images (`make update-test`) |
+| Roll back from Settings (`StartRollback` → `bootc rollback`) | same polkit action; **verified in a VM** (`make update-test`) |
 | Automatic rollback when a new deployment fails its health check | implemented with greenboot (see *Automatic rollback* below); **verified in a VM, CI run #54** (`make rollback-test`) |
 | Published images (CI, `master`, after the smoke test) | verified: CI run #107 pushed `:dev` and `:dev-<build>` signed and verified both through a reject-by-default policy; package is public |
-| Signed images / signature policy | implemented: CI signs every push; images built with the public key require signatures for `UPDATE_IMAGE_REF`. Verified against a local registry with Fedora 44's containers/image (skopeo 1.22): signed accepted, unsigned and wrong-key rejected. `bootc upgrade` itself is unverified |
+| Signed images / signature policy | implemented: CI signs every push; images built with the public key require signatures for `UPDATE_IMAGE_REF`. Verified against a local registry with Fedora 44's containers/image (skopeo 1.22): signed accepted, unsigned and wrong-key rejected. In a VM, bootc installs the signed image and refuses an unsigned one from the same repository (`make update-test`) |
 
 ## Plan
 
 - **M7 (update/rollback):** done in API level 2 — `CheckForUpdate`,
   `StartUpdate`, `StartRollback`, `UpdateJobFinished` signal and `Busy`
   property on `org.mados.System1`; one job at a time; Settings UI. Still
-  missing: download progress reporting and published images to update from.
+  missing: download progress reporting.
 - **Automatic rollback:** done with greenboot (2026-12-11, below). Next: a
   deployment that hangs before the health check runs (see *Limits*).
 - **Release channels:** `:dev` (dev variant, every good `master` build)
@@ -95,6 +95,36 @@ needs a transition image (publishing.md). The base image is pinned by
 digest (`BASE_IMAGE_DIGEST`, `make update-base`) so a base change is a
 reviewed, smoke-tested commit; the cost is that base fixes arrive only when
 the pin moves.
+
+## Updates from Settings (2026-12-22)
+
+**Problem.** The first test of a real update (`make update-test`, CI run
+#117) failed at once: `bootc upgrade --check`, started by `mados-daemon`,
+stopped with "Function not implemented". The daemon's
+`RestrictSUIDSGID=yes` makes systemd answer `openat2` with ENOSYS, which
+bootc needs, and refuses set-uid files, which a system image contains. Its
+`NoNewPrivileges=yes` also keeps SELinux from moving bootc into its own
+domain (`install_t`), the one allowed to write labels the running policy
+does not know yet.
+
+**Decision.** The daemon keeps its sandbox and runs `bootc upgrade
+[--check]` and `bootc rollback` in transient units: `systemd-run --quiet
+--collect --wait --unit=mados-bootc-… --property=RuntimeMaxSec=… --
+/usr/bin/bootc …`. systemd starts bootc as it does in bootc's own update
+service. bootc writes to the journal, and the daemon reads its error there.
+`systemd-run --pipe` would be simpler, but it hands the caller's pipes to
+systemd, which dropped the connection in the VM (CI runs #119 and #125; in
+#119 the log shows the SELinux denial).
+
+**Alternatives.** Removing `RestrictSUIDSGID=` and `NoNewPrivileges=` from
+the daemon weakens a long-running root service for a command that runs
+rarely. Static helper units need three unit files and another way to return
+errors.
+
+**Consequence.** Images built before this fix cannot update from Settings
+or the assistant. On such a system run `sudo bootc upgrade` once and
+restart. CI run #124 did this in a VM from the image of 2026-12-21, with
+`bootc upgrade` started by systemd as root and not through `sudo`.
 
 ## Automatic rollback (2026-12-11)
 
