@@ -23,8 +23,8 @@ use std::sync::OnceLock;
 /// Examples shown under an empty bar; all handled by the rule-based provider.
 const SUGGESTIONS: &[&str] = &[
     "Free up space",
+    "Find the files I changed today",
     "Do not disturb for 1 hour",
-    "Turn on Night Light",
     "What's wrong with my computer?",
 ];
 /// mados-ai refuses longer requests.
@@ -230,10 +230,14 @@ impl Ui {
         }
         *self.offered.borrow_mut() = actions.iter().map(|a| a.request_id.clone()).collect();
         for a in actions {
-            let b = gtk::Button::builder()
+            // File and app names can be long; the window must keep its width.
+            let label = gtk::Label::builder()
                 .label(&a.label)
-                .css_classes(["action-btn"])
+                .ellipsize(gtk::pango::EllipsizeMode::Middle)
+                .max_width_chars(26)
+                .tooltip_text(&a.label)
                 .build();
+            let b = gtk::Button::builder().child(&label).css_classes(["action-btn"]).build();
             let ui = self.clone();
             b.connect_clicked(move |_| ui.choose(&a));
             self.actions_row.append(&b);

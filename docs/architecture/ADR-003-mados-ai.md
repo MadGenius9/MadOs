@@ -66,7 +66,10 @@ system APIs over D-Bus: org.mados.System1 (polkit), NetworkManager, BlueZ, login
 | storage.cleanup.status | CleanupStatus | read-only | `mados_api::cleanup` scan (the user's trash and caches; `org.mados.System1.GetCleanupStatus` for system items); offers the cleanup as a reply action (ADR-011) |
 | storage.cleanup | FreeUpSpace { items } | privileged | items from a closed enum; sized first and narrowed to what holds something, then asked with the amounts; the user's items deleted as the user, system items through `org.mados.System1.FreeUpSpace` (polkit admin) (ADR-011) |
 | updates.install | InstallUpdate | privileged | org.mados.System1 `StartUpdate` (confirmation + polkit admin auth); waits for `UpdateJobFinished` |
-| files.search, apps.open, apps.install | … | — | **not implemented** |
+| files.search | FindFile { query } | read-only | names, folders and dates in the home folder, never contents (ADR-015) |
+| files.open, files.show | OpenFile, ShowInFolder { path } (only offered by the assistant) | read-only (shows a window) | `kde-open` in a unit of the user's systemd; `org.freedesktop.FileManager1` |
+| apps.open | OpenApp { name } | read-only (shows a window) | installed desktop entries; `kstart` in a unit of the user's systemd |
+| apps.install | InstallApp { name }, InstallStoreApp { id } (only offered by the assistant) | privileged, confirmed | `flatpak search`, then `flatpak install` from Flathub in a unit of the user's systemd (ADR-015) |
 | system.command | RunCommand | forbidden | always denied |
 
 Opening a Settings page needs no confirmation: it changes nothing, and the

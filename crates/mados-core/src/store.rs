@@ -3,7 +3,8 @@
 //! MadOS does not ship its own store. Discover browses and installs Flatpak
 //! apps from Flathub, which `mados-flathub.service` adds as a system remote.
 //! Apps open the store with one of the fixed [`StoreView`]s below, never with
-//! text from the user.
+//! text from the user. (The assistant can install a Flathub app the user
+//! names, see `mados-ai`'s `appstore` and ADR-015.)
 
 /// KDE Discover from the base image.
 pub const DISCOVER: &str = "/usr/bin/plasma-discover";

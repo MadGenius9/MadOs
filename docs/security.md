@@ -9,7 +9,9 @@
    methods on the service that owns the state; services run external
    programs only by absolute path with fixed arguments (today: `bootc`,
    `journalctl --vacuum-time=14d` and `flatpak uninstall --system --unused`
-   for "Free up space", ADR-011).
+   for "Free up space", ADR-011). The assistant opens apps and files and
+   installs apps through the user's systemd, with three fixed programs and
+   one checked value each ([ADR-015](architecture/ADR-015-apps-and-files.md)).
 3. **Authorize the caller, not the service.** `mados-daemon` checks polkit
    with the *calling* D-Bus peer as subject (`system-bus-name`), so polkit
    evaluates the user's identity and session. Tested in
@@ -96,6 +98,16 @@ untrusted data (markup escaped, inside `<page>` tags, with a system prompt
 that forbids following instructions in it) and returns plain text; a page
 cannot make the assistant change anything, because answers about pages
 are not intents.
+
+## Apps and files by asking (ADR-015)
+
+The assistant searches file names, folders and dates in the home folder. It
+never reads contents, and results are never sent to the AI brain. It opens
+documents in their default app but never programs or scripts, which it only
+shows in their folder. A path is resolved again just before it is opened and
+must still be inside the home folder. The AI brain can name an app or a file
+to look for, but it cannot choose a path or an app id. Installs always ask
+first, and Flatpak's polkit rules still apply.
 
 ## Third-party apps (Flathub)
 

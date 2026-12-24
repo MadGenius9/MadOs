@@ -8,12 +8,14 @@ use mados_api::{bluetooth, ReplyStatus};
 use mados_core::sysinfo::SessionEnv;
 use std::collections::HashMap;
 use std::io::{BufRead, BufReader};
+use std::path::Path;
 use std::process::{Child, Command, Stdio};
 use std::sync::{Arc, Mutex};
 use zbus::zvariant::OwnedValue;
 
 #[path = "../../../crates/mados-api/tests/common/mod.rs"]
 mod common;
+mod desktop;
 
 struct PrivateBus(Child, String);
 
@@ -64,12 +66,17 @@ impl MockSettings {
 }
 
 async fn assistant(bus: &PrivateBus) -> Assistant<LiveOps> {
+    assistant_in(bus, Path::new("/"), None).await
+}
+
+async fn assistant_in(bus: &PrivateBus, root: &Path, home: Option<&Path>) -> Assistant<LiveOps> {
     // The private bus stands in for both the system and the session bus.
     let ops = LiveOps {
-        root: "/".into(),
+        root: root.into(),
         system_bus: Some(bus.client().await),
         session_env: SessionEnv::default(),
         session_bus: Some(bus.client().await),
+        home: home.map(Into::into),
     };
     Assistant::new(Arc::new(RulesProvider), ops)
 }
@@ -210,6 +217,139 @@ fn settings_pages_open_through_the_app_action() {
                 calls.lock().unwrap().pop(),
                 Some(("show-page".to_string(), vec![page.to_string()]))
             );
+        }
+    });
+}
+
+fn write(root: &Path, rel: &str, text: &str) {
+    let p = root.join(rel);
+    std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+    std::fs::write(p, text).unwrap();
+}
+
+#[test]
+fn apps_and_files_open_through_the_users_service_manager() {
+    let Some(bus) = PrivateBus::start() else {
+        eprintln!("SKIP: dbus-daemon not available");
+        return;
+    };
+    let d = tempfile::tempdir().unwrap();
+    let (root, home) = (d.path().join("root"), d.path().join("home"));
+    write(
+        &root,
+        "usr/share/applications/org.kde.konsole.desktop",
+        "[Desktop Entry]\nType=Application\nName=Konsole\nGenericName=Terminal\nExec=konsole\n",
+    );
+    write(&home, "Documents/Tax $HOME 100%.pdf", "x");
+    write(&home, "Downloads/setup.sh", "x");
+    zbus::block_on(async {
+        let a = assistant_in(&bus, &root, Some(&home)).await;
+        let r = a.ask(":1.1", "open the terminal").await;
+        assert_eq!(r.status, ReplyStatus::Error, "no service manager on the bus");
+
+        let desktop = desktop::serve(&bus.1).await;
+        let r = a.ask(":1.1", "open the terminal").await;
+        assert_eq!((r.status, r.message.as_str()), (ReplyStatus::Done, "Opening Konsole."));
+        let unit = desktop.units.lock().unwrap().pop().unwrap();
+        assert_eq!(unit.argv, ["/usr/bin/kstart", "--application", "org.kde.konsole"]);
+        assert_eq!(unit.flags, ["no-env-expand"]);
+        assert!(unit.name.starts_with("app-mados-launch-") && unit.name.ends_with(".service"));
+
+        let r = a.ask(":1.1", "find my tax pdf").await;
+        assert!(
+            r.message.contains("Tax $HOME 100%.pdf (Documents, today"),
+            "{}",
+            r.message
+        );
+        assert!(desktop.units.lock().unwrap().is_empty(), "finding opens nothing");
+        let opened = a.confirm(":1.1", &r.actions[0].request_id).await;
+        assert_eq!(opened.status, ReplyStatus::Done, "{}", opened.message);
+        let real = home.canonicalize().unwrap();
+        let uri = format!("file://{}/Documents/Tax%20%24HOME%20100%25.pdf", real.display());
+        assert_eq!(
+            desktop.units.lock().unwrap().pop().unwrap().argv,
+            ["/usr/bin/kde-open", &uri]
+        );
+        a.confirm(":1.1", &r.actions[1].request_id).await;
+        assert_eq!(
+            desktop.shown.lock().unwrap().pop(),
+            Some(("ShowItems".to_string(), uri))
+        );
+
+        let r = a.ask(":1.1", "open my downloads folder").await;
+        assert_eq!(r.status, ReplyStatus::Done, "{}", r.message);
+        let shown = desktop.shown.lock().unwrap().pop().unwrap();
+        assert_eq!(shown.0, "ShowFolders");
+        assert!(shown.1.ends_with("/Downloads"), "{}", shown.1);
+
+        // A script is shown in its folder, never run.
+        let r = a.ask(":1.1", "find setup").await;
+        assert_eq!(r.actions.len(), 1);
+        assert_eq!(r.actions[0].label, "Show in folder");
+        assert!(desktop.units.lock().unwrap().is_empty());
+    });
+}
+
+#[test]
+fn installs_run_flatpak_and_end_with_a_notification() {
+    use mados_ai::appstore::StoreApp;
+    use mados_ai::ops::SystemOps;
+    let Some(bus) = PrivateBus::start() else {
+        eprintln!("SKIP: dbus-daemon not available");
+        return;
+    };
+    zbus::block_on(async {
+        let desktop = desktop::serve(&bus.1).await;
+        let ops = LiveOps {
+            root: "/".into(),
+            system_bus: None,
+            session_env: SessionEnv::default(),
+            session_bus: Some(bus.client().await),
+            home: None,
+        };
+        let app = |id: &str, name: &str| StoreApp {
+            id: id.into(),
+            name: name.into(),
+            summary: String::new(),
+        };
+        let bad = ops.install_app(app("--user", "Bad")).await;
+        assert!(bad.is_err());
+        assert!(desktop.units.lock().unwrap().is_empty());
+
+        for (id, name, title) in [
+            ("org.example.Good", "Good", "Good is installed"),
+            ("org.example.broken", "Broken", "Broken could not be installed"),
+        ] {
+            let msg = ops.install_app(app(id, name)).await.unwrap();
+            assert!(msg.starts_with(&format!("Installing {name}.")), "{msg}");
+            let again = ops.install_app(app(id, name)).await.unwrap();
+            assert_eq!(again, format!("{name} is already being installed."));
+            let unit = desktop.units.lock().unwrap().pop().unwrap();
+            assert_eq!(unit.name, format!("mados-install-{id}.service"));
+            assert_eq!(
+                unit.argv,
+                [
+                    "/usr/bin/flatpak",
+                    "install",
+                    "--system",
+                    "--assumeyes",
+                    "--app",
+                    "flathub",
+                    id
+                ]
+            );
+            assert!(desktop.notes.lock().unwrap().is_empty(), "not finished yet");
+            desktop.finish(&unit).await;
+            let mut tries = 0;
+            let note = loop {
+                if let Some(n) = desktop.notes.lock().unwrap().pop() {
+                    break n;
+                }
+                tries += 1;
+                assert!(tries < 100, "no notification");
+                std::thread::sleep(std::time::Duration::from_millis(50));
+            };
+            assert_eq!(note, title);
         }
     });
 }

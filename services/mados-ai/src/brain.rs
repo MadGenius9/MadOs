@@ -489,11 +489,22 @@ pub fn intent_schema() -> Value {
         ),
         variant(
             "find_file",
-            "Find a file or document.",
-            &[("query", json!({"type": "string", "description": "what to look for"}))],
+            "Find a file, document, picture or folder of the user's by name, type or date.",
+            &[(
+                "query",
+                json!({"type": "string", "description": "words from the file's name, its type and when it was changed, in plain English, keeping only what the user said: e.g. \"dentist invoice pdf\", \"zip downloaded yesterday\", \"pictures last week\". Types: a file extension, document, picture, video, music, archive, spreadsheet, presentation, folder. Days: today, yesterday, a weekday, this week, last week, this month, last month"}),
+            )],
         ),
-        variant("open_app", "Open or start an app.", &[name("app name")]),
-        variant("install_app", "Install an app.", &[name("app name")]),
+        variant(
+            "open_app",
+            "Open or start an app, or one of the user's folders (documents, downloads, pictures, music, videos, desktop, home).",
+            &[name("the app's name, or what kind of app it is (\"text editor\"), or the folder")],
+        ),
+        variant(
+            "install_app",
+            "Look for an app in the app store to install it.",
+            &[name("the app's name only")],
+        ),
         variant(
             "open_website",
             "Open a website or web page in the browser.",
@@ -644,6 +655,10 @@ mod tests {
                 // Not offered to the model: only the health check proposes
                 // it, for a service that is failed right now.
                 Intent::RestartService { .. } => unreachable!(),
+                // Only offered with files and store apps just looked up.
+                Intent::OpenFile { .. } | Intent::ShowInFolder { .. } | Intent::InstallStoreApp { .. } => {
+                    unreachable!()
+                }
             }
         }
         all

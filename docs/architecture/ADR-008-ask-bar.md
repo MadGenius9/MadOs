@@ -55,6 +55,10 @@ A button asks the action's question with Confirm/Cancel before calling
 grew to 120 px so a short list of findings fits, and "What's wrong with my
 computer?" replaced "Open Wi-Fi settings" among the examples.
 
+**Apps and files (2026-12-24).** "Find the files I changed today" replaced
+the Night Light example. The bar also opens apps, finds files and installs
+apps after asking (ADR-015).
+
 **Do Not Disturb and Night Light (2026-12-14).** The examples are now
 "How much battery is left?", "Do not disturb for 1 hour", "Turn on Night
 Light" and "What's wrong with my computer?" (four, so the bar keeps its

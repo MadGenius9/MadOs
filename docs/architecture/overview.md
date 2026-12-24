@@ -129,7 +129,7 @@ Errors: `org.mados.System1.Error.NotAuthorized`, `…Error.Failed`, `…Error.Bu
 (true when requests are processed on the device). Replies are
 JSON `AssistantReply` (`crates/mados-api/src/lib.rs`); an answer may carry
 `actions`, follow-ups already held as pending requests of the caller (the
-health check's fixes, ADR-003). The opt-in AI brain
+health check's fixes, ADR-003, or files that were found, ADR-015). The opt-in AI brain
 (ADR-009): `GetBrainStatus() → s`, `SaveApiKey(s) → s`, `ForgetApiKey() → s`,
 `SetBrainEnabled(b) → s` (JSON `BrainStatus`); the key goes to the user's
 keyring (Secret Service, KWallet on Plasma).
@@ -258,3 +258,4 @@ target rather than from screenshots. See [testing.md](../development/testing.md)
 - [ADR-012](ADR-012-afterglow-theme.md) — Afterglow: MadOS's own look from upstream Plasma levers, with a lightning wallpaper
 - [ADR-013](ADR-013-display-modes.md) — Screen resolution and scale through KWin's output protocols, with keep-or-undo
 - [ADR-014](ADR-014-browser.md) — MadOS Browser on WebKitGTK, with tracker blocking and asking the assistant about a page
+- [ADR-015](ADR-015-apps-and-files.md) — Open apps, find files and install apps by asking, through the user's service manager

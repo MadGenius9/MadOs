@@ -55,6 +55,10 @@ Boots an image in QEMU (UEFI) and checks, in order:
                 web process and compiled the tracker blocker, and "search the
                 web for …" through the assistant started the browser (D-Bus
                 activation)
+     open       MADOS_APPS app_open=ok file_open=ok (ADR-015): "open
+                kwrite" through the assistant started it, and a test file
+                found by name opened in an app; store_find (the app store
+                lookup) is shown but needs the internet, so it can't fail
      askbar     MADOS_APPS ask_shortcut=meta+space, then Meta+Space pressed on
                 the VM's keyboard (QMP send-key) opens the Ask bar: MADOS_ASK
                 opened=ok (ADR-008); screenshot ask-bar.png, then Escape and
@@ -406,6 +410,13 @@ def run(ns: argparse.Namespace) -> int:
             else:
                 ok = all(v == "ok" for v in browser.values())
                 report.add("browser", "pass" if ok else "fail", " ".join(f"{k}={v}" for k, v in browser.items()))
+            opened = {k: res.get(k) for k in ("app_open", "file_open")}
+            if all(v is None for v in opened.values()):
+                report.add("open", "skip", "image predates the apps and files check")
+            else:
+                ok = all(v == "ok" for v in opened.values())
+                opened["store_find"] = res.get("store_find")
+                report.add("open", "pass" if ok else "fail", " ".join(f"{k}={v}" for k, v in opened.items()))
             shortcut = res.get("ask_shortcut")
             if shortcut is None:
                 report.add("askbar", "skip", "image predates the Ask bar check")

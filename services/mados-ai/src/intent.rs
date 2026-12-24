@@ -95,13 +95,29 @@ pub enum Intent {
     OpenSettings {
         page: SettingsPage,
     },
+    /// Look for files by name, type and date; the answer offers to open them.
     FindFile {
         query: String,
     },
+    /// Start an installed app, or show one of the user's standard folders.
     OpenApp {
         name: String,
     },
+    /// Look `name` up in the app store and offer to install it.
     InstallApp {
+        name: String,
+    },
+    /// Open a file or folder that [`Intent::FindFile`] found. Never a program.
+    OpenFile {
+        path: String,
+    },
+    /// Show a found file selected in its folder.
+    ShowInFolder {
+        path: String,
+    },
+    /// Install this Flathub app, found by [`Intent::InstallApp`].
+    InstallStoreApp {
+        id: String,
         name: String,
     },
     /// Open a web page in the browser (ADR-014). `url` is an absolute
@@ -216,8 +232,20 @@ impl Intent {
         if keys(&raw) != keys(&canonical) {
             return Err("unexpected fields in intent".into());
         }
+        if intent.only_offered() {
+            return Err("this action is only offered by the assistant itself".into());
+        }
         intent.validate()?;
         Ok(intent)
+    }
+
+    /// Actions with a file path or app id that the assistant looked up. They
+    /// come only from its own answers, never from text or a model.
+    pub fn only_offered(&self) -> bool {
+        matches!(
+            self,
+            Intent::OpenFile { .. } | Intent::ShowInFolder { .. } | Intent::InstallStoreApp { .. }
+        )
     }
 
     /// Value-level validation (serde only checks shape).
@@ -244,6 +272,10 @@ impl Intent {
             | Intent::OpenApp { name }
             | Intent::InstallApp { name } => check(name, "name"),
             Intent::FindFile { query } | Intent::SearchWeb { query } => check(query, "query"),
+            Intent::OpenFile { path } | Intent::ShowInFolder { path } if !path.starts_with('/') => {
+                Err("invalid file".into())
+            }
+            Intent::InstallStoreApp { id, .. } if !crate::appstore::valid_app_id(id) => Err("invalid app".into()),
             Intent::OpenWebsite { url } => {
                 if url.len() <= 2048 && mados_core::web::is_web_url(url) {
                     Ok(())

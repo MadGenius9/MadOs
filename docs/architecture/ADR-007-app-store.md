@@ -43,8 +43,8 @@ for (Steam, Heroic, Lutris, Bottles, Prism Launcher…), checked with
 - MadOS apps open the store through `mados_core::store::StoreView` (start
   page, Games category, Steam's page): a fixed program with fixed
   arguments. The first-run window and Settings → Applications offer these
-  buttons. The assistant does not install apps; for "install X" it points
-  to Discover.
+  buttons. For "install X" the assistant finds the app on Flathub and asks before
+  it installs it (ADR-015).
 - The dev smoke test checks that Discover starts (D-Bus name
   `org.kde.discover`) and that Flathub is a system remote
   (`MADOS_APPS … store=ok flathub=ok`).

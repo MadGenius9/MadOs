@@ -6,10 +6,13 @@
 //! and has no way to execute arbitrary commands.
 //! See docs/architecture/ADR-003-mados-ai.md.
 
+pub mod appstore;
 pub mod assistant;
 pub mod brain;
+pub mod files;
 pub mod intent;
 pub mod keyring;
+pub mod launch;
 pub mod ops;
 pub mod policy;
 pub mod provider;
