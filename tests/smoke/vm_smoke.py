@@ -57,8 +57,9 @@ Boots an image in QEMU (UEFI) and checks, in order:
                 activation)
      open       MADOS_APPS app_open=ok file_open=ok (ADR-015): "open
                 kwrite" through the assistant started it, and a test file
-                found by name opened in an app; store_find (the app store
-                lookup) is shown but needs the internet, so it can't fail
+                found by name opened in an app; store_find and store_install
+                (looking up and installing an app from Flathub) are shown
+                but need the internet, so they can't fail
      askbar     MADOS_APPS ask_shortcut=meta+space, then Meta+Space pressed on
                 the VM's keyboard (QMP send-key) opens the Ask bar: MADOS_ASK
                 opened=ok (ADR-008); screenshot ask-bar.png, then Escape and
@@ -415,7 +416,7 @@ def run(ns: argparse.Namespace) -> int:
                 report.add("open", "skip", "image predates the apps and files check")
             else:
                 ok = all(v == "ok" for v in opened.values())
-                opened["store_find"] = res.get("store_find")
+                opened.update({k: res.get(k) for k in ("store_find", "store_install")})
                 report.add("open", "pass" if ok else "fail", " ".join(f"{k}={v}" for k, v in opened.items()))
             shortcut = res.get("ask_shortcut")
             if shortcut is None:

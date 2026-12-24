@@ -59,7 +59,7 @@ mount -t devtmpfs dev /dev 2>/dev/null
 out=/dev/ttyS0
 echo "MADOS_BOOT_OK version=selftest build=selftest kernel=$(uname -r) selinux=enforcing labels=ok state=running failed=none greenboot=green grub=ok" > $out
 echo "MADOS_SESSION_OK type=selftest class=user desktop=selftest user=mados" > $out
-echo "MADOS_APPS terminal=ok files=ok browser=running firefox=ok settings=ok audio=unknown daemon=ok bootc=ok assistant=ok first_run=running kde_welcome=absent defaults=ok store=ok flathub=ok sound=ok ask_shortcut=meta+space checkup=ok checkup_findings=none dnd=ok night_light=ok cleanup=ok cleanup_found=system_logs:0,crash_reports:0,unused_runtimes:0 browser_engine=ok browser_ask=ok app_open=ok file_open=ok store_find=ok" > $out
+echo "MADOS_APPS terminal=ok files=ok browser=running firefox=ok settings=ok audio=unknown daemon=ok bootc=ok assistant=ok first_run=running kde_welcome=absent defaults=ok store=ok flathub=ok sound=ok ask_shortcut=meta+space checkup=ok checkup_findings=none dnd=ok night_light=ok cleanup=ok cleanup_found=system_logs:0,crash_reports:0,unused_runtimes:0 browser_engine=ok browser_ask=ok app_open=ok file_open=ok store_find=ok store_install=ok" > $out
 sleep 3
 echo "MADOS_ASK opened=ok seconds=0.4" > $out
 sleep 22

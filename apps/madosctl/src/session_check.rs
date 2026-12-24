@@ -29,8 +29,8 @@
 //!
 //! The assistant must also open an installed app by name and a test file it
 //! finds in Documents (ADR-015), both through the user's service manager.
-//! Whether it finds an app on Flathub is reported but not required, because
-//! that needs the internet; nothing is installed.
+//! Whether it finds an app on Flathub and installs a very small one is
+//! reported but not required, because that needs the internet.
 //!
 //! Then it checks the Ask bar's global shortcut end to end: the smoke test
 //! presses Meta+Space on the VM's virtual keyboard once it sees `MADOS_APPS`,
@@ -223,6 +223,11 @@ pub struct Report {
     /// "ok", or the reply status; needs the internet.
     #[serde(default)]
     pub store_find: String,
+    /// The assistant installed a very small app from Flathub: "ok", or the
+    /// step that failed or the last line of the install's log; needs the
+    /// internet.
+    #[serde(default)]
+    pub store_install: String,
 }
 
 /// Result of the Ask bar key-press check.
@@ -274,6 +279,7 @@ impl Report {
             ("app_open", &self.app_open),
             ("file_open", &self.file_open),
             ("store_find", &self.store_find),
+            ("store_install", &self.store_install),
         ] {
             if !v.is_empty() {
                 parts.push(format!("{k}={v}"));
@@ -692,6 +698,45 @@ fn check_store_find(conn: &zbus::blocking::Connection) -> String {
         Ok(r) => token(&format!("{:?}-{}", r.status, r.message)),
         Err(e) => format!("error-{}", token(&e.to_string())),
     }
+}
+
+/// Installs a very small app (its runtime is the real download) as a user
+/// would, through the confirmation and Flatpak's own authorization.
+fn check_store_install(conn: &zbus::blocking::Connection) -> String {
+    const ID: &str = "com.daidouji.oneko";
+    let installed = || Path::new("/var/lib/flatpak/app").join(ID).join("current").exists();
+    if installed() {
+        return "ok".into();
+    }
+    let started = (|| -> zbus::Result<mados_api::AssistantReply> {
+        let p = mados_api::AssistantProxyBlocking::new(conn)?;
+        let parse = |json: String| -> zbus::Result<mados_api::AssistantReply> {
+            serde_json::from_str(&json).map_err(|e| zbus::Error::Failure(e.to_string()))
+        };
+        let asked = parse(p.ask("install oneko")?)?;
+        match &asked.request_id {
+            Some(id) if asked.message.contains(ID) => parse(p.confirm(id)?),
+            _ => Ok(asked),
+        }
+    })();
+    match started {
+        Ok(r) if r.status == mados_api::ReplyStatus::Done && r.message.contains("nstalling") => {}
+        Ok(r) => return token(&format!("{:?}-{}", r.status, r.message)),
+        Err(e) => return format!("error-{}", token(&e.to_string())),
+    }
+    if wait_until(true, || Some(installed()), Duration::from_secs(240)) {
+        return "ok".into();
+    }
+    let unit = format!("--user-unit=mados-install-{ID}.service");
+    let log = Command::new(JOURNALCTL)
+        .args(["-b", "-o", "cat", "--no-pager", &unit])
+        .stderr(Stdio::null())
+        .output()
+        .map(|o| String::from_utf8_lossy(&o.stdout).into_owned())
+        .unwrap_or_default();
+    println!("{log}");
+    let error = log.lines().rev().find(|l| l.to_lowercase().contains("error"));
+    format!("not-installed-{}", token(error.unwrap_or("timeout")))
 }
 
 /// Asks the assistant what is wrong, as a user would, and lists what the
@@ -1276,7 +1321,8 @@ pub fn run(args: &[&str]) -> i32 {
     let app_open = check_app_open(&conn, uid);
     let file_open = check_file_open(&conn, uid);
     let store_find = check_store_find(&conn);
-    println!("app_open: {app_open} file_open: {file_open} store_find: {store_find}");
+    let store_install = check_store_install(&conn);
+    println!("app_open: {app_open} file_open: {file_open} store_find: {store_find} store_install: {store_install}");
     let (display, display_found) = check_display(&conn);
     let report = Report {
         schema: REPORT_SCHEMA,
@@ -1306,6 +1352,7 @@ pub fn run(args: &[&str]) -> i32 {
         app_open,
         file_open,
         store_find,
+        store_install,
     };
     println!(
         "audio: {} daemon: {} bootc: {} assistant: {} first_run: {} kde_welcome: {} defaults: {} flathub: {} sound: {} \
@@ -1672,6 +1719,7 @@ mod tests {
             app_open: "ok".into(),
             file_open: "ok".into(),
             store_find: "ok".into(),
+            store_install: "ok".into(),
         };
         assert_eq!(
             r.marker(),
@@ -1679,7 +1727,7 @@ mod tests {
              store=ok flathub=ok sound=ok ask_shortcut=meta+space checkup=ok checkup_findings=none \
              dnd=ok night_light=ok-nocolour cleanup=ok cleanup_found=system_logs:2,crash_reports:0,unused_runtimes:problem \
              theme=ok display=ok display_found=Virtual-1:1280x800@60,scale100,modes12 browser_engine=ok browser_ask=ok \
-             app_open=ok file_open=ok store_find=ok"
+             app_open=ok file_open=ok store_find=ok store_install=ok"
         );
         let hr = mados_api::health::HealthReport {
             schema: 1,

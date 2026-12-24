@@ -66,5 +66,5 @@ Flatpak's own polkit rules decide whether the user may install.
 - File search covers the home folder, not external drives.
 - The VM smoke test opens KWrite and a test file through the assistant
   (`MADOS_APPS … app_open=ok file_open=ok`). `store_find` reports whether
-  "install Discord" found the app; it needs the internet, so it cannot fail
-  the test. No app is installed in the smoke test.
+  "install Discord" found the app, and `store_install` whether a very small
+  app was installed. Both need the internet, so they cannot fail the test.
