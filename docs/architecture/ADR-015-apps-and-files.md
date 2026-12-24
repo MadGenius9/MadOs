@@ -1,6 +1,6 @@
 # ADR-015: Open apps, find files and install apps by asking
 
-- **Status:** Accepted; tested with mocks, not yet verified in a VM
+- **Status:** Accepted; verified in a VM (CI run #134: opened KWrite and a found file, installed an app from Flathub)
 - **Date:** 2026-12-24
 
 ## Context
