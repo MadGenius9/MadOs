@@ -1,11 +1,14 @@
 //! The assistant pipeline: text → provider → intent → policy → (confirm) → ops.
 
+use crate::appstore::StoreApp;
+use crate::files::Found;
 use crate::intent::{CleanupItem, Intent, NightLightMode, SettingsPage};
 use crate::ops::{DisplayRequest, Power, SystemOps, Undo, WebTarget};
 use crate::policy::{self, Decision};
 use crate::provider::Provider;
 use mados_api::health::Fix;
 use mados_api::{AssistantReply, ReplyAction, ReplyStatus};
+use mados_core::apps::{name_match, AppEntry};
 use mados_core::{log_info, log_notice, log_warn};
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -153,18 +156,18 @@ pub fn confirmation_prompt(intent: &Intent) -> String {
     }
 }
 
-fn unsupported_message(intent: &Intent) -> String {
-    if let Intent::InstallApp { name } = intent {
-        return format!(
-            "I can't install apps myself yet. Open Discover, the app store, and search for \"{name}\" there."
-        );
-    }
-    let what = match intent {
-        Intent::FindFile { .. } => "Searching files",
-        Intent::OpenApp { .. } => "Opening apps and projects",
-        _ => "This action",
+/// Most actions offered with one answer (they are buttons in the Ask bar).
+const MAX_OFFERS: usize = 3;
+
+fn install_question(app: &StoreApp) -> String {
+    let about = match app.summary.trim_end_matches('.') {
+        "" => String::new(),
+        s => format!(" \"{s}\""),
     };
-    format!("{what} is not available in this development build yet.")
+    format!(
+        "Install {} from Flathub?{about} ({}). Apps on Flathub come from many different makers.",
+        app.name, app.id
+    )
 }
 
 impl<O: SystemOps> Assistant<O> {
@@ -276,13 +279,15 @@ impl<O: SystemOps> Assistant<O> {
                 ReplyStatus::Unsupported,
                 Some(cap.id),
                 None,
-                unsupported_message(&intent),
+                "This action is not available in this development build yet.",
             ),
             Decision::Execute if intent == Intent::HealthCheck => self.health(owner).await,
             Decision::Execute if intent == Intent::CleanupStatus => self.cleanup_status(owner).await,
             Decision::Confirm if matches!(intent, Intent::FreeUpSpace { .. }) => {
                 self.offer_cleanup(owner, &intent).await
             }
+            // Looks it up first, then asks about the app it found.
+            Decision::Confirm if matches!(intent, Intent::InstallApp { .. }) => self.execute(owner, &intent).await,
             Decision::Execute => self.execute(owner, &intent).await,
             Decision::Confirm => {
                 let prompt = confirmation_prompt(&intent);
@@ -402,6 +407,197 @@ impl<O: SystemOps> Assistant<O> {
                 reply(ReplyStatus::NeedsConfirmation, Some(cap.id), Some(id), offer.question)
             }
         }
+    }
+
+    /// A follow-up the user may choose; `question` is asked first, if any.
+    fn offer(&self, owner: &str, label: String, intent: Intent, question: Option<String>) -> ReplyAction {
+        ReplyAction {
+            label,
+            request_id: self.hold(owner, intent),
+            question,
+        }
+    }
+
+    /// "Open Steam", "open my downloads".
+    async fn open_app(&self, owner: &str, name: &str) -> AssistantReply {
+        let cap = Some("apps.open");
+        let result = |r: Result<String, String>| match r {
+            Ok(m) => reply(ReplyStatus::Done, cap, None, m),
+            Err(m) => reply(ReplyStatus::Error, cap, None, m),
+        };
+        if let Some(folder) = self.ops.user_folder(name).await {
+            return result(self.ops.open_file(&folder.to_string_lossy()).await);
+        }
+        let mut apps = self.ops.find_apps(name).await;
+        if apps.len() == 1 {
+            return result(self.ops.launch_app(apps.remove(0)).await);
+        }
+        if !apps.is_empty() {
+            apps.truncate(MAX_OFFERS);
+            let names: Vec<String> = apps.iter().map(|a| a.name.clone()).collect();
+            let mut r = reply(
+                ReplyStatus::Done,
+                cap,
+                None,
+                format!("Several apps fit \"{name}\": {}. Which one?", names.join(", ")),
+            );
+            for a in apps {
+                r.actions
+                    .push(self.offer(owner, format!("Open {}", a.name), Intent::OpenApp { name: a.id }, None));
+            }
+            return r;
+        }
+        // Not an app: maybe one of the user's files ("open my tax return").
+        let mut r = match self.ops.find_files(name).await {
+            Ok((list, files)) if !files.found.is_empty() => {
+                let mut r = reply(
+                    ReplyStatus::Done,
+                    cap,
+                    None,
+                    format!("No installed app is called \"{name}\", but there are files. {list}"),
+                );
+                r.actions = self.file_offers(owner, &files.found);
+                r.actions.truncate(MAX_OFFERS - 1);
+                r
+            }
+            _ => reply(
+                ReplyStatus::Done,
+                cap,
+                None,
+                format!("No installed app or file is called \"{name}\"."),
+            ),
+        };
+        r.actions.push(self.offer(
+            owner,
+            "Look in the app store".into(),
+            Intent::InstallApp { name: name.into() },
+            None,
+        ));
+        r
+    }
+
+    /// Buttons for found files. Programs are only shown in their folder.
+    fn file_offers(&self, owner: &str, found: &[Found]) -> Vec<ReplyAction> {
+        let mut offers = Vec::new();
+        for f in found.iter().take(MAX_OFFERS) {
+            // A name that is not valid text can't be named in a request.
+            let Some(path) = f.path.to_str().map(str::to_string) else {
+                continue;
+            };
+            if f.program {
+                let label = match found.len() {
+                    1 => "Show in folder".into(),
+                    _ => format!("Show {}", f.name()),
+                };
+                offers.push(self.offer(owner, label, Intent::ShowInFolder { path }, None));
+                continue;
+            }
+            let label = match found.len() {
+                1 => "Open".into(),
+                _ => format!("Open {}", f.name()),
+            };
+            offers.push(self.offer(owner, label, Intent::OpenFile { path: path.clone() }, None));
+            if found.len() == 1 {
+                offers.push(self.offer(owner, "Show in folder".into(), Intent::ShowInFolder { path }, None));
+            }
+        }
+        offers
+    }
+
+    /// "Find the PDF from yesterday".
+    async fn find_files(&self, owner: &str, query: &str) -> AssistantReply {
+        let cap = Some("files.search");
+        match self.ops.find_files(query).await {
+            Err(e) => reply(ReplyStatus::Error, cap, None, e),
+            Ok((_, files)) if files.found.is_empty() => reply(
+                ReplyStatus::Done,
+                cap,
+                None,
+                format!(
+                    "I found nothing for \"{query}\" in your home folder{}. I look at names, types and dates, not inside files.",
+                    if files.partial { " (it is very large, so I didn't look everywhere)" } else { "" }
+                ),
+            ),
+            Ok((list, files)) => {
+                let mut r = reply(ReplyStatus::Done, cap, None, list);
+                r.actions = self.file_offers(owner, &files.found);
+                r
+            }
+        }
+    }
+
+    /// "Install Discord": finds the app first, then asks about that app.
+    async fn offer_install(&self, owner: &str, name: &str) -> AssistantReply {
+        let cap = Some("apps.install");
+        let installed = |app: AppEntry| {
+            let mut r = reply(
+                ReplyStatus::Done,
+                cap,
+                None,
+                format!("{} is already installed.", app.name),
+            );
+            r.actions.push(self.offer(
+                owner,
+                format!("Open {}", app.name),
+                Intent::OpenApp { name: app.id },
+                None,
+            ));
+            r
+        };
+        let here = self.ops.find_apps(name).await;
+        if let Some(app) = here.into_iter().find(|a| name_match(&a.id, &a.name, name) == Some(0)) {
+            return installed(app);
+        }
+        let mut found = match self.ops.search_store(name).await {
+            Ok(f) => f,
+            Err(e) => return reply(ReplyStatus::Error, cap, None, e),
+        };
+        if found.len() == 1 {
+            let app = found.remove(0);
+            if let Some(here) = self.ops.find_apps(&app.id).await.into_iter().find(|a| a.id == app.id) {
+                return installed(here);
+            }
+            let question = install_question(&app);
+            let id = self.hold(
+                owner,
+                Intent::InstallStoreApp {
+                    id: app.id,
+                    name: app.name,
+                },
+            );
+            return reply(ReplyStatus::NeedsConfirmation, cap, Some(id), question);
+        }
+        if found.is_empty() {
+            return reply(
+                ReplyStatus::Done,
+                cap,
+                None,
+                format!("The app store has nothing called \"{name}\"."),
+            );
+        }
+        let list: Vec<String> = found.iter().map(|a| format!("• {}: {}", a.name, a.summary)).collect();
+        let mut r = reply(
+            ReplyStatus::Done,
+            cap,
+            None,
+            format!(
+                "The app store has these for \"{name}\". Which one?\n{}",
+                list.join("\n")
+            ),
+        );
+        for app in found.into_iter().take(MAX_OFFERS) {
+            let question = install_question(&app);
+            r.actions.push(self.offer(
+                owner,
+                format!("Install {}", app.name),
+                Intent::InstallStoreApp {
+                    id: app.id,
+                    name: app.name,
+                },
+                Some(question),
+            ));
+        }
+        r
     }
 
     /// Makes a display change, then asks to keep it. Unless the caller keeps
@@ -527,6 +723,12 @@ impl<O: SystemOps> Assistant<O> {
         if let Some(request) = display {
             return self.change_display(owner, cap.id, request).await;
         }
+        match intent {
+            Intent::OpenApp { name } => return self.open_app(owner, name).await,
+            Intent::FindFile { query } => return self.find_files(owner, query).await,
+            Intent::InstallApp { name } => return self.offer_install(owner, name).await,
+            _ => {}
+        }
         let result = match intent {
             Intent::SystemInfo => self.ops.system_info().await,
             Intent::BatteryStatus => self.ops.battery().await,
@@ -554,6 +756,16 @@ impl<O: SystemOps> Assistant<O> {
             Intent::SetNightLight { mode } => self.ops.set_night_light(*mode).await,
             Intent::FreeUpSpace { items } => self.ops.free_up_space(items.clone()).await,
             Intent::DisplayStatus => self.ops.display_status().await,
+            Intent::OpenFile { path } => self.ops.open_file(path).await,
+            Intent::ShowInFolder { path } => self.ops.show_in_folder(path).await,
+            Intent::InstallStoreApp { id, name } => {
+                let app = StoreApp {
+                    id: id.clone(),
+                    name: name.clone(),
+                    summary: String::new(),
+                };
+                self.ops.install_app(app).await
+            }
             // Policy never routes these here; fail closed if it ever does.
             _ => Err("not executable".into()),
         };
@@ -715,6 +927,68 @@ pub(crate) mod tests {
         fn free_up_space(&self, items: Vec<CleanupItem>) -> BoxFuture<'_, OpResult> {
             let ids: Vec<&str> = items.iter().map(|i| i.id()).collect();
             self.log(&format!("free {}", ids.join(",")))
+        }
+        fn find_apps(&self, name: &str) -> BoxFuture<'_, Vec<AppEntry>> {
+            let app = |id: &str, name: &str, kind: &str| AppEntry {
+                id: id.into(),
+                name: name.into(),
+                source: mados_core::apps::AppSource::System,
+                generic_name: Some(kind.into()),
+                keywords: vec![],
+            };
+            let all = [
+                app("com.valvesoftware.Steam", "Steam", "Games"),
+                app("org.x.Kate", "Kate", "Text Editor"),
+                app("org.x.Write", "KWrite", "Text Editor"),
+            ];
+            let found = mados_core::apps::find(&all, name).into_iter().cloned().collect();
+            Box::pin(async move { found })
+        }
+        fn launch_app(&self, app: AppEntry) -> BoxFuture<'_, OpResult> {
+            self.log(&format!("launch {}", app.id))
+        }
+        fn user_folder(&self, name: &str) -> BoxFuture<'_, Option<std::path::PathBuf>> {
+            let p = (name == "downloads").then(|| "/home/x/Downloads".into());
+            Box::pin(async move { p })
+        }
+        fn find_files(&self, query: &str) -> BoxFuture<'_, Result<(String, crate::files::Results), String>> {
+            let file = |name: &str, program| Found {
+                path: format!("/home/x/{name}").into(),
+                modified: 0,
+                is_dir: false,
+                program,
+            };
+            let found = match query {
+                "taxes" => vec![file("taxes.pdf", false)],
+                "setup" => vec![file("setup.exe", true), file("setup.txt", false)],
+                _ => vec![],
+            };
+            let r = crate::files::Results { found, partial: false };
+            Box::pin(async move { Ok(("the list".to_string(), r)) })
+        }
+        fn open_file(&self, path: &str) -> BoxFuture<'_, OpResult> {
+            self.log(&format!("open {path}"))
+        }
+        fn show_in_folder(&self, path: &str) -> BoxFuture<'_, OpResult> {
+            self.log(&format!("show {path}"))
+        }
+        fn search_store(&self, name: &str) -> BoxFuture<'_, Result<Vec<StoreApp>, String>> {
+            let app = |id: &str, name: &str| StoreApp {
+                id: id.into(),
+                name: name.into(),
+                summary: "Does things.".into(),
+            };
+            let r = match name {
+                "discord" => Ok(vec![app("com.discordapp.Discord", "Discord")]),
+                "valve steam" => Ok(vec![app("com.valvesoftware.Steam", "Steam")]),
+                "chat" => Ok(vec![app("org.x.ChatA", "Chat A"), app("org.x.ChatB", "Chat B")]),
+                "offline" => Err("The app store is not available right now.".to_string()),
+                _ => Ok(vec![]),
+            };
+            Box::pin(async move { r })
+        }
+        fn install_app(&self, app: StoreApp) -> BoxFuture<'_, OpResult> {
+            self.log(&format!("install {}", app.id))
         }
         fn display_status(&self) -> BoxFuture<'_, OpResult> {
             self.log("display-status")
@@ -1053,16 +1327,109 @@ pub(crate) mod tests {
         assert!(calls(&ops).is_empty());
     }
 
+    fn labels(r: &AssistantReply) -> Vec<&str> {
+        r.actions.iter().map(|a| a.label.as_str()).collect()
+    }
+
     #[test]
-    fn commands_denied_and_unsupported_reported() {
+    fn opens_apps_and_folders() {
+        let (a, ops) = assistant();
+        let ask = |t: &str| zbus::block_on(a.ask(":1.1", t));
+        assert_eq!(ask("open steam").status, ReplyStatus::Done);
+        assert_eq!(ask("open my downloads").status, ReplyStatus::Done);
+        assert_eq!(
+            calls(&ops),
+            ["launch com.valvesoftware.Steam", "open /home/x/Downloads"]
+        );
+
+        // Several fit: the user picks, nothing starts before.
+        let r = ask("open the text editor");
+        assert_eq!(labels(&r), ["Open Kate", "Open KWrite"]);
+        assert!(r.message.contains("Kate, KWrite"), "{}", r.message);
+        assert_eq!(calls(&ops).len(), 2);
+        zbus::block_on(a.confirm(":1.1", &r.actions[1].request_id));
+        assert_eq!(calls(&ops).last().unwrap(), "launch org.x.Write");
+
+        // Not installed: files by that name, and the app store.
+        let r = ask("open taxes");
+        assert_eq!(labels(&r), ["Open", "Show in folder", "Look in the app store"]);
+        let r = ask("open discord");
+        assert_eq!(labels(&r), ["Look in the app store"]);
+        let n = calls(&ops).len();
+        let look = zbus::block_on(a.confirm(":1.1", &r.actions[0].request_id));
+        assert_eq!(look.status, ReplyStatus::NeedsConfirmation, "looking installs nothing");
+        assert_eq!(calls(&ops).len(), n);
+    }
+
+    #[test]
+    fn found_files_open_only_when_chosen_and_programs_never() {
+        let (a, ops) = assistant();
+        let r = zbus::block_on(a.ask(":1.1", "find taxes"));
+        assert_eq!((r.status, r.message.as_str()), (ReplyStatus::Done, "the list"));
+        assert!(calls(&ops).is_empty());
+        let stolen = zbus::block_on(a.confirm(":1.9", &r.actions[0].request_id));
+        assert_eq!(stolen.status, ReplyStatus::Error);
+        zbus::block_on(a.confirm(":1.1", &r.actions[0].request_id));
+        zbus::block_on(a.confirm(":1.1", &r.actions[1].request_id));
+        assert_eq!(calls(&ops), ["open /home/x/taxes.pdf", "show /home/x/taxes.pdf"]);
+
+        let r = zbus::block_on(a.ask(":1.1", "find setup"));
+        assert_eq!(labels(&r), ["Show setup.exe", "Open setup.txt"]);
+        let none = zbus::block_on(a.ask(":1.1", "find unicorns"));
+        assert!(none.message.contains("nothing for \"unicorns\""), "{}", none.message);
+        assert!(none.actions.is_empty());
+    }
+
+    #[test]
+    fn installs_ask_about_the_exact_app_first() {
+        let (a, ops) = assistant();
+        let ask = |t: &str| zbus::block_on(a.ask(":1.1", t));
+        let r = ask("Install Discord");
+        assert_eq!(r.status, ReplyStatus::NeedsConfirmation);
+        assert!(
+            r.message
+                .starts_with("Install Discord from Flathub? \"Does things\" (com.discordapp.Discord)."),
+            "{}",
+            r.message
+        );
+        assert!(calls(&ops).is_empty(), "nothing installs before confirmation");
+        zbus::block_on(a.confirm(":1.1", &r.request_id.unwrap()));
+        assert_eq!(calls(&ops), ["install com.discordapp.Discord"]);
+
+        let r = ask("install chat");
+        assert_eq!(labels(&r), ["Install Chat A", "Install Chat B"]);
+        assert!(
+            r.actions.iter().all(|a| a.question.is_some()),
+            "each still asks before installing"
+        );
+        for already in ["install steam", "install valve steam"] {
+            let r = ask(already);
+            assert_eq!(r.message, "Steam is already installed.");
+            assert_eq!(labels(&r), ["Open Steam"]);
+        }
+        assert!(ask("install unicorns").message.contains("nothing called"));
+        assert_eq!(ask("install offline").status, ReplyStatus::Error);
+        assert_eq!(calls(&ops).len(), 1);
+    }
+
+    #[test]
+    fn a_model_cannot_name_a_path_or_app_id() {
+        for json in [
+            r#"{"intent":"open_file","path":"/home/x/a.pdf"}"#,
+            r#"{"intent":"show_in_folder","path":"/home/x/a.pdf"}"#,
+            r#"{"intent":"install_store_app","id":"org.x.Y","name":"Y"}"#,
+        ] {
+            assert!(Intent::from_provider_json(json).is_err(), "{json}");
+        }
+    }
+
+    #[test]
+    fn commands_denied_and_unknown_reported() {
         let (a, ops) = assistant();
         assert_eq!(
             zbus::block_on(a.ask(":1.1", "sudo rm -rf /")).status,
             ReplyStatus::Denied
         );
-        let install = zbus::block_on(a.ask(":1.1", "Install Discord"));
-        assert_eq!(install.status, ReplyStatus::Unsupported);
-        assert!(install.message.contains("Discover"), "points to the app store");
         assert_eq!(
             zbus::block_on(a.ask(":1.1", "sing a song")).status,
             ReplyStatus::NotUnderstood

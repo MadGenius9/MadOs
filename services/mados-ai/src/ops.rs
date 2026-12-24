@@ -20,14 +20,23 @@
 //!                as the user; old system logs, crash reports and unused
 //!                runtimes through org.mados.System1.FreeUpSpace (polkit
 //!                org.mados.system.cleanup, administrator)
+//!   apps, files, installs → `launch`: fixed programs started by the user's
+//!                service manager; showing a file in its folder →
+//!                org.freedesktop.FileManager1; installs are authorized by
+//!                Flatpak's own polkit rules (ADR-015)
 
+use crate::appstore::{self, StoreApp};
+use crate::files;
 use crate::intent::{NightLightMode, SettingsPage};
+use crate::launch;
 use mados_api::bluetooth::{self, DeviceMatch};
 use mados_api::cleanup::{self, Item};
 use mados_api::health::{self, HealthReport};
 use mados_api::night_light;
 use mados_api::{dnd, kconfig};
+use mados_core::apps::{self, AppEntry};
 use mados_core::sysinfo::{self, format_bytes, SessionEnv};
+use mados_core::{log_info, log_warn};
 use std::collections::HashMap;
 use std::future::Future;
 use std::path::{Path, PathBuf};
@@ -84,6 +93,19 @@ pub trait SystemOps: Send + Sync {
     /// What a cleanup would free (read-only).
     fn cleanup_report(&self) -> BoxFuture<'_, Result<cleanup::Report, String>>;
     fn free_up_space(&self, items: Vec<Item>) -> BoxFuture<'_, OpResult>;
+    /// The installed apps `name` may mean.
+    fn find_apps(&self, name: &str) -> BoxFuture<'_, Vec<AppEntry>>;
+    fn launch_app(&self, app: AppEntry) -> BoxFuture<'_, OpResult>;
+    /// The user's standard folder called `name` ("downloads").
+    fn user_folder(&self, name: &str) -> BoxFuture<'_, Option<PathBuf>>;
+    /// The files `query` describes, and the answer listing them.
+    fn find_files(&self, query: &str) -> BoxFuture<'_, Result<(String, files::Results), String>>;
+    fn open_file(&self, path: &str) -> BoxFuture<'_, OpResult>;
+    fn show_in_folder(&self, path: &str) -> BoxFuture<'_, OpResult>;
+    /// What the app store has for `name`, best match first.
+    fn search_store(&self, name: &str) -> BoxFuture<'_, Result<Vec<StoreApp>, String>>;
+    /// Starts installing a store app; a notification says when it is done.
+    fn install_app(&self, app: StoreApp) -> BoxFuture<'_, OpResult>;
     fn display_status(&self) -> BoxFuture<'_, OpResult>;
     /// Makes the change; returns what the screen is now and how to go back.
     fn change_display(&self, request: DisplayRequest) -> BoxFuture<'_, Result<(String, Undo), String>>;
@@ -95,6 +117,8 @@ pub struct LiveOps {
     pub system_bus: Option<Connection>,
     pub session_env: SessionEnv,
     pub session_bus: Option<Connection>,
+    /// The user's home folder, where files are looked for.
+    pub home: Option<PathBuf>,
 }
 
 /// The Settings app's bus name and object path (GApplication).
@@ -116,6 +140,7 @@ impl LiveOps {
             system_bus: Connection::system().await.ok(),
             session_env: SessionEnv::from_process_env(),
             session_bus: Connection::session().await.ok(),
+            home: apps::home_dir().filter(|h| h.is_absolute()),
         }
     }
 
@@ -140,6 +165,34 @@ impl LiveOps {
     /// Path of a KDE settings file of the user (`~/.config/<name>`).
     fn user_config(name: &str) -> Result<PathBuf, String> {
         kconfig::user_config(name).ok_or_else(|| "Can't find your settings folder (HOME is not set).".to_string())
+    }
+
+    fn session(&self) -> Result<&Connection, String> {
+        self.session_bus
+            .as_ref()
+            .ok_or_else(|| "session bus unavailable".to_string())
+    }
+
+    fn home(&self) -> Result<PathBuf, String> {
+        self.home
+            .clone()
+            .ok_or_else(|| "Can't find your home folder (HOME is not set).".to_string())
+    }
+
+    /// Asks the file manager to show `path`: a folder opened, or an item
+    /// selected in its folder.
+    async fn file_manager(&self, method: &str, path: &Path) -> Result<(), String> {
+        self.session()?
+            .call_method(
+                Some("org.freedesktop.FileManager1"),
+                "/org/freedesktop/FileManager1",
+                Some("org.freedesktop.FileManager1"),
+                method,
+                &(vec![files::file_uri(path)], ""),
+            )
+            .await
+            .map(|_| ())
+            .map_err(|e| format!("Could not open the file manager: {e}"))
     }
 
     fn bus(&self) -> Result<&Connection, String> {
@@ -516,6 +569,117 @@ impl SystemOps for LiveOps {
                 }
             }
             Err("The system service stopped before the update finished.".into())
+        })
+    }
+
+    fn find_apps(&self, name: &str) -> BoxFuture<'_, Vec<AppEntry>> {
+        let (root, home, name) = (self.root.clone(), self.home.clone(), name.to_string());
+        Box::pin(async move {
+            blocking::unblock(move || {
+                let installed = apps::installed(&root, home.as_deref());
+                apps::find(&installed, &name).into_iter().cloned().collect()
+            })
+            .await
+        })
+    }
+
+    fn launch_app(&self, app: AppEntry) -> BoxFuture<'_, OpResult> {
+        Box::pin(async move {
+            launch::app(self.session()?, &app.id)
+                .await
+                .map_err(|e| format!("Could not open {}: {e}", app.name))?;
+            Ok(format!("Opening {}.", app.name))
+        })
+    }
+
+    fn user_folder(&self, name: &str) -> BoxFuture<'_, Option<PathBuf>> {
+        let (home, name) = (self.home.clone(), name.to_string());
+        Box::pin(async move { blocking::unblock(move || files::standard_folder(&home?, &name)).await })
+    }
+
+    fn find_files(&self, query: &str) -> BoxFuture<'_, Result<(String, files::Results), String>> {
+        let query = query.to_string();
+        Box::pin(async move {
+            let home = self.home()?;
+            blocking::unblock(move || {
+                let now = kconfig::now();
+                let r = files::search(&home, &query, now, &files::Limits::default())?;
+                Ok((files::describe(&home, &r, now), r))
+            })
+            .await
+        })
+    }
+
+    fn open_file(&self, path: &str) -> BoxFuture<'_, OpResult> {
+        let path = PathBuf::from(path);
+        Box::pin(async move {
+            let (real, meta) = files::check(&self.home()?, &path)?;
+            let name = files::shown_name(&real);
+            if meta.is_dir() {
+                self.file_manager("ShowFolders", &real).await?;
+            } else if files::is_program(&real, &meta) {
+                return Err(format!(
+                    "\"{name}\" is a program or script. I don't run those; you can open it from its folder yourself."
+                ));
+            } else {
+                launch::file(self.session()?, &files::file_uri(&real))
+                    .await
+                    .map_err(|e| format!("Could not open \"{name}\": {e}"))?;
+            }
+            Ok(format!("Opening \"{name}\"."))
+        })
+    }
+
+    fn show_in_folder(&self, path: &str) -> BoxFuture<'_, OpResult> {
+        let path = PathBuf::from(path);
+        Box::pin(async move {
+            let (real, _) = files::check(&self.home()?, &path)?;
+            self.file_manager("ShowItems", &real).await?;
+            Ok(format!("Showing \"{}\" in its folder.", files::shown_name(&real)))
+        })
+    }
+
+    fn search_store(&self, name: &str) -> BoxFuture<'_, Result<Vec<StoreApp>, String>> {
+        let name = name.to_string();
+        Box::pin(async move {
+            blocking::unblock(move || appstore::search(&name).map(|apps| appstore::best(&apps, &name))).await
+        })
+    }
+
+    fn install_app(&self, app: StoreApp) -> BoxFuture<'_, OpResult> {
+        Box::pin(async move {
+            let bus = self.session()?.clone();
+            let done = match launch::install(&bus, &app.id).await {
+                Ok(done) => done,
+                Err(launch::InstallError::AlreadyRunning) => {
+                    return Ok(format!("{} is already being installed.", app.name))
+                }
+                Err(launch::InstallError::Refused(e)) => return Err(format!("Could not install {}: {e}", app.name)),
+            };
+            let name = app.name.clone();
+            let task = async move {
+                let (title, body) = if done.await {
+                    log_info!("installed {}", app.id);
+                    (
+                        format!("{} is installed", app.name),
+                        format!("Say \"open {}\" or find it in your apps.", app.name),
+                    )
+                } else {
+                    log_warn!("installing {} failed; see its unit's log", app.id);
+                    (
+                        format!("{} could not be installed", app.name),
+                        "Check the internet connection and free space, or try it in Discover.".to_string(),
+                    )
+                };
+                if let Err(e) = launch::notify(&bus, &title, &body).await {
+                    log_warn!("could not show a notification: {e}");
+                }
+            };
+            // The answer comes now; the install goes on by itself.
+            std::thread::spawn(move || zbus::block_on(task));
+            Ok(format!(
+                "Installing {name}. This can take a few minutes; a notification tells you when it's ready."
+            ))
         })
     }
 

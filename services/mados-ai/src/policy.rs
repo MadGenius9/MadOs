@@ -83,13 +83,19 @@ pub fn capability(intent: &Intent) -> Capability {
         // Shows a window and changes nothing, like the user clicking the
         // launcher; the page itself asks before any change.
         Intent::OpenSettings { .. } => ("settings.open", ReadOnly, true),
-        Intent::FindFile { .. } => ("files.search", ReadOnly, false),
+        Intent::FindFile { .. } => ("files.search", ReadOnly, true),
         // Shows a page in the browser, like the user typing the address; the
         // system does not change (ADR-014).
         Intent::OpenWebsite { .. } => ("web.open", ReadOnly, true),
         Intent::SearchWeb { .. } => ("web.search", ReadOnly, true),
-        Intent::OpenApp { .. } => ("apps.open", Settings, false),
-        Intent::InstallApp { .. } => ("apps.install", Privileged, false),
+        // Shows a window, like the user clicking the app or file. Programs
+        // among the user's files are never opened (ADR-015).
+        Intent::OpenApp { .. } => ("apps.open", ReadOnly, true),
+        Intent::OpenFile { .. } => ("files.open", ReadOnly, true),
+        Intent::ShowInFolder { .. } => ("files.show", ReadOnly, true),
+        // Looked up first, then asked with the app's full name and id;
+        // Flatpak's own polkit rules authorize the install again.
+        Intent::InstallApp { .. } | Intent::InstallStoreApp { .. } => ("apps.install", Privileged, true),
         Intent::RunCommand { .. } => ("system.command", Forbidden, false),
     };
     Capability { id, risk, implemented }
@@ -115,7 +121,16 @@ mod tests {
         assert_eq!(decide(&Intent::BatteryStatus), Decision::Execute);
         assert_eq!(decide(&Intent::Reboot), Decision::Confirm);
         assert_eq!(decide(&Intent::SetBluetooth { enabled: true }), Decision::Confirm);
-        assert_eq!(decide(&Intent::InstallApp { name: "x".into() }), Decision::Unsupported);
+        assert_eq!(decide(&Intent::InstallApp { name: "x".into() }), Decision::Confirm);
+        assert_eq!(
+            decide(&Intent::InstallStoreApp {
+                id: "org.x.Y".into(),
+                name: "Y".into()
+            }),
+            Decision::Confirm
+        );
+        assert_eq!(decide(&Intent::OpenApp { name: "x".into() }), Decision::Execute);
+        assert_eq!(decide(&Intent::FindFile { query: "x".into() }), Decision::Execute);
         assert_eq!(decide(&Intent::RunCommand { command: "ls".into() }), Decision::Deny);
         assert_eq!(decide(&Intent::InstallUpdate), Decision::Confirm);
         assert_eq!(decide(&Intent::NetworkStatus), Decision::Execute);
@@ -219,6 +234,12 @@ mod tests {
             Intent::FindFile { query: "x".into() },
             Intent::OpenApp { name: "x".into() },
             Intent::InstallApp { name: "x".into() },
+            Intent::OpenFile { path: "/x".into() },
+            Intent::ShowInFolder { path: "/x".into() },
+            Intent::InstallStoreApp {
+                id: "org.x.Y".into(),
+                name: "Y".into(),
+            },
             Intent::RunCommand { command: "x".into() },
         ];
         for i in &all {

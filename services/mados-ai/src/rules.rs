@@ -70,6 +70,10 @@ fn web_request(input: &str, t: &str) -> Option<Intent> {
     for prefix in WEB_OPEN_PREFIXES {
         if t.starts_with(prefix) && raw.is_char_boundary(prefix.len()) {
             let rest = raw[prefix.len()..].trim();
+            // "open report.pdf" is a file, not the site report.pdf.
+            if crate::files::looks_like_file_name(rest) {
+                return None;
+            }
             if let Some(mados_core::web::Target::Url(url)) = mados_core::web::resolve(rest) {
                 if mados_core::web::is_web_url(&url) {
                     return Some(Intent::OpenWebsite { url });
@@ -552,6 +556,40 @@ fn cleanup(t: &str) -> Option<Intent> {
     None
 }
 
+const FIND: &[&str] = &[
+    "find ",
+    "where is ",
+    "where's ",
+    "where are ",
+    "locate ",
+    "search my files for ",
+    "search for the file ",
+];
+
+/// "the discord app" → "discord".
+fn app_name(name: &str) -> String {
+    [" app", " application", " program"]
+        .iter()
+        .find_map(|s| name.strip_suffix(s))
+        .unwrap_or(name)
+        .trim()
+        .to_string()
+}
+
+/// Requests that start with "find …" or "install …".
+fn find_or_install(t: &str) -> Option<Intent> {
+    let t = t.strip_prefix("please ").unwrap_or(t);
+    let t = t.strip_prefix("can you ").unwrap_or(t);
+    if t.starts_with("install ") && !t.contains("update") {
+        return object_after(t, &["install "]).map(|name| Intent::InstallApp { name: app_name(&name) });
+    }
+    let finds = FIND.iter().any(|f| t.starts_with(f)) && !t.starts_with("find out");
+    if finds {
+        return object_after(t, FIND).map(|query| Intent::FindFile { query });
+    }
+    None
+}
+
 pub fn parse(input: &str) -> Option<Intent> {
     let t = input.trim().to_lowercase();
     let t = t.trim_end_matches(['.', '?', '!']).trim();
@@ -584,6 +622,11 @@ pub fn parse(input: &str) -> Option<Intent> {
     }
     if let Some(page) = settings_page(t) {
         return Some(Intent::OpenSettings { page });
+    }
+    // Before anything that looks for words: "find the notes about slow
+    // cooking" is about a file, "install battery monitor" about an app.
+    if let Some(intent) = find_or_install(t) {
+        return Some(intent);
     }
     if let Some(intent) = status_question(t) {
         return Some(intent);
@@ -681,6 +724,7 @@ pub fn parse(input: &str) -> Option<Intent> {
         &[
             "install update",
             "install the update",
+            "install the system update",
             "install system update",
             "install os update",
             "update the system",
@@ -746,18 +790,17 @@ pub fn parse(input: &str) -> Option<Intent> {
             return Some(Intent::ConnectDevice { name });
         }
     }
-    if has_any(t, &["find ", "where is ", "where's ", "locate "]) {
-        if let Some(query) = object_after(t, &["find ", "where is ", "where's ", "locate "]) {
+    if has_any(t, FIND) {
+        if let Some(query) = object_after(t, FIND) {
             return Some(Intent::FindFile { query });
-        }
-    }
-    if t.starts_with("install ") {
-        if let Some(name) = object_after(t, &["install "]) {
-            return Some(Intent::InstallApp { name });
         }
     }
     if t.starts_with("open ") || t.starts_with("launch ") || t.starts_with("start ") {
         if let Some(name) = object_after(t, &["open ", "launch ", "start "]) {
+            if crate::files::looks_like_file_name(&name) {
+                return Some(Intent::FindFile { query: name });
+            }
+            let name = app_name(&name);
             return Some(Intent::OpenApp { name });
         }
     }
@@ -823,6 +866,27 @@ mod tests {
             Some(Intent::OpenWebsite { .. })
         ));
         assert!(!matches!(p("go to wifi settings"), Some(Intent::OpenWebsite { .. })));
+    }
+
+    #[test]
+    fn apps_and_files() {
+        let find = |q: &str| Some(Intent::FindFile { query: q.into() });
+        let open = |n: &str| Some(Intent::OpenApp { name: n.into() });
+        let install = |n: &str| Some(Intent::InstallApp { name: n.into() });
+        assert_eq!(p("Find the PDF from yesterday"), find("pdf from yesterday"));
+        assert_eq!(p("find my notes about slow cooking"), find("notes about slow cooking"));
+        assert_eq!(p("Where are my screenshots?"), find("screenshots"));
+        assert_eq!(p("search my files for invoice"), find("invoice"));
+        assert_eq!(p("open report.pdf"), find("report.pdf"), "a file, not a website");
+        assert_eq!(p("Open Steam"), open("steam"));
+        assert_eq!(p("launch the calculator app"), open("calculator"));
+        assert_eq!(p("open my downloads folder"), open("downloads folder"));
+        assert_eq!(p("Install the Discord app"), install("discord"));
+        assert_eq!(p("can you install battery monitor?"), install("battery monitor"));
+        // Not about files or apps.
+        assert_eq!(p("install updates"), Some(Intent::InstallUpdate));
+        assert_eq!(p("install the system update"), Some(Intent::InstallUpdate));
+        assert_eq!(p("find out what's wrong with my computer"), Some(Intent::HealthCheck));
     }
 
     #[test]

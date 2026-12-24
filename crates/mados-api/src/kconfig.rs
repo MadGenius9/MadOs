@@ -308,6 +308,34 @@ pub fn next_local_hour(epoch: i64, hour: i32) -> Option<i64> {
     (t > epoch).then_some(t)
 }
 
+/// Local midnight at the start of the day `days` after `epoch`'s day
+/// (negative = before).
+pub fn local_midnight(epoch: i64, days: i32) -> Option<i64> {
+    let mut tm = local_tm(epoch)?;
+    tm.tm_mday += days;
+    start_of_day(tm)
+}
+
+/// Local midnight at the start of the month `months` after `epoch`'s month.
+pub fn local_month_start(epoch: i64, months: i32) -> Option<i64> {
+    let mut tm = local_tm(epoch)?;
+    tm.tm_mday = 1;
+    tm.tm_mon += months;
+    start_of_day(tm)
+}
+
+fn start_of_day(mut tm: libc::tm) -> Option<i64> {
+    (tm.tm_hour, tm.tm_min, tm.tm_sec, tm.tm_isdst) = (0, 0, 0, -1);
+    // SAFETY: `tm` is a valid value; mktime normalises the day and month.
+    let t = unsafe { libc::mktime(&mut tm) };
+    (t != -1).then_some(t as i64)
+}
+
+/// Days since Monday on `epoch`'s local day (0 = Monday).
+pub fn local_weekday(epoch: i64) -> Option<i32> {
+    local_tm(epoch).map(|tm| (tm.tm_wday + 6) % 7)
+}
+
 /// "14:05" in local time.
 pub fn format_clock(epoch: i64) -> String {
     local_tm(epoch)
@@ -402,6 +430,18 @@ mod tests {
         assert_eq!(parse_datetime("2027,13,1,0,0,0"), None);
         assert_eq!(parse_datetime("2027,1,1"), None);
         assert_eq!(parse_datetime("a,b,c,d,e,f"), None);
+    }
+
+    #[test]
+    fn day_week_and_month_starts() {
+        let t = 1_800_000_000; // Friday 2027-01-15
+        let today = local_midnight(t, 0).unwrap();
+        assert!(today <= t && same_local_day(today, t));
+        assert_eq!(format_clock(today), "00:00");
+        assert!(!same_local_day(local_midnight(t, -1).unwrap(), t));
+        assert_eq!(local_weekday(parse_datetime("2027,1,15,12,0,0").unwrap()), Some(4));
+        assert_eq!(local_month_start(t, 0), parse_datetime("2027,1,1,0,0,0"));
+        assert_eq!(local_month_start(t, -1), parse_datetime("2026,12,1,0,0,0"));
     }
 
     #[test]

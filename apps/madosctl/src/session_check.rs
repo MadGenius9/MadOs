@@ -27,6 +27,11 @@
 //! its script created (Ask button, lightning wallpaper) and plasmashell's log
 //! (no QML errors from the MadOS packages).
 //!
+//! The assistant must also open an installed app by name and a test file it
+//! finds in Documents (ADR-015), both through the user's service manager.
+//! Whether it finds an app on Flathub and installs a very small one is
+//! reported but not required, because that needs the internet.
+//!
 //! Then it checks the Ask bar's global shortcut end to end: the smoke test
 //! presses Meta+Space on the VM's virtual keyboard once it sees `MADOS_APPS`,
 //! and this check waits for the bar (`org.mados.Ask`) to claim its bus name.
@@ -73,6 +78,10 @@ const STORE: (&str, &str) = (mados_core::store::DISCOVER, "org.kde.discover");
 const FLATPAK: &str = "/usr/bin/flatpak";
 const WPCTL: &str = "/usr/bin/wpctl";
 const JOURNALCTL: &str = "/usr/bin/journalctl";
+/// KDE's file opener; exits once it has started the app.
+const KDE_OPEN: &str = "/usr/bin/kde-open";
+/// KWrite's process name (no other check opens it).
+const KWRITE_COMM: &str = "kwrite";
 /// Process names (`/proc/<pid>/comm`) of the first-login welcome windows.
 const FIRST_RUN_COMM: &str = "mados-first-run";
 const KDE_WELCOME_COMM: &str = "plasma-welcome";
@@ -202,6 +211,23 @@ pub struct Report {
     /// D-Bus activation: "ok", or the reply status or step that failed.
     #[serde(default)]
     pub browser_ask: String,
+    /// "Open KWrite" through the assistant started it: "ok", or the reply
+    /// status or step that failed.
+    #[serde(default)]
+    pub app_open: String,
+    /// The assistant found a test file in Documents and opened it in an app:
+    /// "ok", or the step that failed.
+    #[serde(default)]
+    pub file_open: String,
+    /// "Install Discord" found it on Flathub and asked (then cancelled):
+    /// "ok", or the reply status; needs the internet.
+    #[serde(default)]
+    pub store_find: String,
+    /// The assistant installed a very small app from Flathub: "ok", or the
+    /// step that failed or the last line of the install's log; needs the
+    /// internet.
+    #[serde(default)]
+    pub store_install: String,
 }
 
 /// Result of the Ask bar key-press check.
@@ -250,6 +276,10 @@ impl Report {
             ("display_found", &self.display_found),
             ("browser_engine", &self.browser_engine),
             ("browser_ask", &self.browser_ask),
+            ("app_open", &self.app_open),
+            ("file_open", &self.file_open),
+            ("store_find", &self.store_find),
+            ("store_install", &self.store_install),
         ] {
             if !v.is_empty() {
                 parts.push(format!("{k}={v}"));
@@ -544,6 +574,169 @@ fn check_browser_ask(conn: &zbus::blocking::Connection) -> String {
         std::thread::sleep(Duration::from_millis(250));
     }
     "not-opened".into()
+}
+
+/// `/proc/<pid>` directories of the user's processes whose command line has
+/// `text`, except the launcher that only passes it on.
+pub fn processes_with(proc_root: &Path, text: &str, uid: u32) -> Vec<PathBuf> {
+    let Ok(entries) = std::fs::read_dir(proc_root) else {
+        return Vec::new();
+    };
+    entries
+        .flatten()
+        .map(|e| e.path())
+        .filter(|p| {
+            std::fs::metadata(p).is_ok_and(|m| m.uid() == uid)
+                && std::fs::read(p.join("cmdline")).is_ok_and(|c| {
+                    let c = String::from_utf8_lossy(&c);
+                    c.contains(text) && !c.starts_with(KDE_OPEN)
+                })
+        })
+        .collect()
+}
+
+/// Ends the test's own app windows.
+fn end(processes: &[PathBuf]) {
+    for p in processes {
+        if let Some(pid) = p.file_name().and_then(|n| n.to_str()) {
+            let _ = Command::new("/usr/bin/kill").arg(pid).status();
+        }
+    }
+}
+
+/// "Open KWrite" as a user would ask.
+fn check_app_open(conn: &zbus::blocking::Connection, uid: u32) -> String {
+    let proc_root = Path::new("/proc");
+    if process_running(proc_root, KWRITE_COMM, uid) {
+        return "already-running".into();
+    }
+    let asked = (|| -> zbus::Result<mados_api::AssistantReply> {
+        let json = mados_api::AssistantProxyBlocking::new(conn)?.ask("open kwrite")?;
+        serde_json::from_str(&json).map_err(|e| zbus::Error::Failure(e.to_string()))
+    })();
+    match asked {
+        Ok(r) if r.status == mados_api::ReplyStatus::Done && r.actions.is_empty() => {}
+        Ok(r) => return token(&format!("{:?}-{}", r.status, r.message)),
+        Err(e) => return format!("error-{}", token(&e.to_string())),
+    }
+    let started = wait_until(
+        true,
+        || Some(process_running(proc_root, KWRITE_COMM, uid)),
+        Duration::from_secs(60),
+    );
+    // Still there a moment later: its unit did not end with the launcher.
+    std::thread::sleep(Duration::from_secs(3));
+    let result = match (started, find_process(proc_root, KWRITE_COMM, uid)) {
+        (false, _) => "not-opened",
+        (true, None) => "closed-at-once",
+        (true, Some(p)) => {
+            end(&[p]);
+            "ok"
+        }
+    };
+    result.into()
+}
+
+/// Finds a test file by name through the assistant and opens it.
+fn check_file_open(conn: &zbus::blocking::Connection, uid: u32) -> String {
+    const NAME: &str = "mados-smoke-note.txt";
+    let Some(dir) = mados_core::apps::home_dir().map(|h| h.join("Documents")) else {
+        return "no-home".into();
+    };
+    let file = dir.join(NAME);
+    if file.exists() || std::fs::create_dir_all(&dir).is_err() || std::fs::write(&file, "test\n").is_err() {
+        return "no-test-file".into();
+    }
+    let result = (|| -> Result<(), String> {
+        let error = |e: zbus::Error| format!("error-{}", token(&e.to_string()));
+        let p = mados_api::AssistantProxyBlocking::new(conn).map_err(error)?;
+        let reply = |json: String| -> Result<mados_api::AssistantReply, String> {
+            serde_json::from_str(&json).map_err(|e| format!("error-{}", token(&e.to_string())))
+        };
+        let found = reply(p.ask("find the mados-smoke-note from today").map_err(error)?)?;
+        let Some(open) = found.actions.first().filter(|_| found.message.contains(NAME)) else {
+            return Err(format!("not-found-{}", token(&found.message)));
+        };
+        let opened = reply(p.confirm(&open.request_id).map_err(error)?)?;
+        if opened.status != mados_api::ReplyStatus::Done {
+            return Err(format!("open-{}", token(&opened.message)));
+        }
+        let shown = || processes_with(Path::new("/proc"), NAME, uid);
+        if !wait_until(true, || Some(!shown().is_empty()), Duration::from_secs(60)) {
+            return Err("not-opened".into());
+        }
+        std::thread::sleep(Duration::from_secs(3));
+        let apps = shown();
+        end(&apps);
+        if apps.is_empty() {
+            return Err("closed-at-once".into());
+        }
+        Ok(())
+    })();
+    let _ = std::fs::remove_file(&file);
+    result.map(|()| "ok".to_string()).unwrap_or_else(|e| e)
+}
+
+/// "Install Discord": found on Flathub and asked about, then cancelled.
+fn check_store_find(conn: &zbus::blocking::Connection) -> String {
+    let asked = (|| -> zbus::Result<mados_api::AssistantReply> {
+        let p = mados_api::AssistantProxyBlocking::new(conn)?;
+        let r: mados_api::AssistantReply =
+            serde_json::from_str(&p.ask("install discord")?).map_err(|e| zbus::Error::Failure(e.to_string()))?;
+        if let Some(id) = &r.request_id {
+            p.cancel(id)?;
+        }
+        Ok(r)
+    })();
+    match asked {
+        Ok(r)
+            if r.status == mados_api::ReplyStatus::NeedsConfirmation
+                && r.message.contains("com.discordapp.Discord") =>
+        {
+            "ok".into()
+        }
+        Ok(r) => token(&format!("{:?}-{}", r.status, r.message)),
+        Err(e) => format!("error-{}", token(&e.to_string())),
+    }
+}
+
+/// Installs a very small app (its runtime is the real download) as a user
+/// would, through the confirmation and Flatpak's own authorization.
+fn check_store_install(conn: &zbus::blocking::Connection) -> String {
+    const ID: &str = "com.daidouji.oneko";
+    let installed = || Path::new("/var/lib/flatpak/app").join(ID).join("current").exists();
+    if installed() {
+        return "ok".into();
+    }
+    let started = (|| -> zbus::Result<mados_api::AssistantReply> {
+        let p = mados_api::AssistantProxyBlocking::new(conn)?;
+        let parse = |json: String| -> zbus::Result<mados_api::AssistantReply> {
+            serde_json::from_str(&json).map_err(|e| zbus::Error::Failure(e.to_string()))
+        };
+        let asked = parse(p.ask("install oneko")?)?;
+        match &asked.request_id {
+            Some(id) if asked.message.contains(ID) => parse(p.confirm(id)?),
+            _ => Ok(asked),
+        }
+    })();
+    match started {
+        Ok(r) if r.status == mados_api::ReplyStatus::Done && r.message.contains("nstalling") => {}
+        Ok(r) => return token(&format!("{:?}-{}", r.status, r.message)),
+        Err(e) => return format!("error-{}", token(&e.to_string())),
+    }
+    if wait_until(true, || Some(installed()), Duration::from_secs(240)) {
+        return "ok".into();
+    }
+    let unit = format!("--user-unit=mados-install-{ID}.service");
+    let log = Command::new(JOURNALCTL)
+        .args(["-b", "-o", "cat", "--no-pager", &unit])
+        .stderr(Stdio::null())
+        .output()
+        .map(|o| String::from_utf8_lossy(&o.stdout).into_owned())
+        .unwrap_or_default();
+    println!("{log}");
+    let error = log.lines().rev().find(|l| l.to_lowercase().contains("error"));
+    format!("not-installed-{}", token(error.unwrap_or("timeout")))
 }
 
 /// Asks the assistant what is wrong, as a user would, and lists what the
@@ -1125,6 +1318,11 @@ pub fn run(args: &[&str]) -> i32 {
     let dnd = check_dnd(&conn);
     let night_light = check_night_light(&conn);
     let (cleanup, cleanup_found) = check_cleanup(&conn);
+    let app_open = check_app_open(&conn, uid);
+    let file_open = check_file_open(&conn, uid);
+    let store_find = check_store_find(&conn);
+    let store_install = check_store_install(&conn);
+    println!("app_open: {app_open} file_open: {file_open} store_find: {store_find} store_install: {store_install}");
     let (display, display_found) = check_display(&conn);
     let report = Report {
         schema: REPORT_SCHEMA,
@@ -1151,6 +1349,10 @@ pub fn run(args: &[&str]) -> i32 {
         display_found,
         browser_engine,
         browser_ask,
+        app_open,
+        file_open,
+        store_find,
+        store_install,
     };
     println!(
         "audio: {} daemon: {} bootc: {} assistant: {} first_run: {} kde_welcome: {} defaults: {} flathub: {} sound: {} \
@@ -1514,13 +1716,18 @@ mod tests {
             display_found: "Virtual-1:1280x800@60,scale100,modes12".into(),
             browser_engine: "ok".into(),
             browser_ask: "ok".into(),
+            app_open: "ok".into(),
+            file_open: "ok".into(),
+            store_find: "ok".into(),
+            store_install: "ok".into(),
         };
         assert_eq!(
             r.marker(),
             "terminal=ok browser=running audio=ok daemon=ok bootc=ok first_run=running kde_welcome=absent defaults=ok \
              store=ok flathub=ok sound=ok ask_shortcut=meta+space checkup=ok checkup_findings=none \
              dnd=ok night_light=ok-nocolour cleanup=ok cleanup_found=system_logs:2,crash_reports:0,unused_runtimes:problem \
-             theme=ok display=ok display_found=Virtual-1:1280x800@60,scale100,modes12 browser_engine=ok browser_ask=ok"
+             theme=ok display=ok display_found=Virtual-1:1280x800@60,scale100,modes12 browser_engine=ok browser_ask=ok \
+             app_open=ok file_open=ok store_find=ok store_install=ok"
         );
         let hr = mados_api::health::HealthReport {
             schema: 1,
